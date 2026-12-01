@@ -2456,16 +2456,18 @@ bool Terminal::shouldExtendSelectionByMouse(CellLocation newPosition,
 
     auto selectionCorner = selector()->to();
     auto const cellPixelWidth = unbox<int>(cellPixelSize().width);
-    if (cellPixelWidth == 0)
+    auto const cellPixelHeight = unbox<int>(cellPixelSize().height);
+    if (cellPixelWidth == 0 || cellPixelHeight == 0)
         return newPosition != selectionCorner;
     if (selector()->state() == Selection::State::Waiting)
     {
-        if (!(newPosition.line != selectionCorner.line
-              || abs(_lastMousePixelPositionOnLeftClick.x.value - pixelPosition.x.value)
-                     / (cellPixelWidth / 2)))
-            return false;
+        // A press stays a click until the pointer has moved half a cell: the jitter between press and
+        // release, even across a cell boundary, must not drag out an empty selection for the release to copy.
+        auto const dx = std::abs(pixelPosition.x.value - _lastMousePixelPositionOnLeftClick.x.value);
+        auto const dy = std::abs(pixelPosition.y.value - _lastMousePixelPositionOnLeftClick.y.value);
+        return 2 * dx >= cellPixelWidth || 2 * dy >= cellPixelHeight;
     }
-    else if (newPosition.line == selectionCorner.line)
+    if (newPosition.line == selectionCorner.line)
     {
         auto const mod = pixelPosition.x.value % cellPixelWidth;
         if (newPosition.column > selectionCorner.column) // selection to the right
@@ -2513,8 +2515,8 @@ void Terminal::sendMouseMoveEvent(Modifiers modifiers,
         updateHoveringHyperlinkState();
     }
 
-    auto const shouldExtendSelection = shouldExtendSelectionByMouse(newPosition, pixelPosition);
     auto relativePos = _viewport.translateScreenToGridCoordinate(newPosition);
+    auto const shouldExtendSelection = shouldExtendSelectionByMouse(relativePos, pixelPosition);
     if (shouldExtendSelection && _leftButtonPress == LeftButtonPress::Selecting)
     {
         _viCommands.cursorPosition = relativePos;
@@ -2542,7 +2544,8 @@ void Terminal::sendMouseMoveEvent(Modifiers modifiers,
             setSelector(
                 std::make_unique<LinearSelection>(_selectionHelper, relativePos, selectionUpdatedHelper()));
         }
-        else if (selector()->state() != Selection::State::Complete)
+        else if (selector()->state() == Selection::State::InProgress
+                 || (selector()->state() == Selection::State::Waiting && shouldExtendSelection))
         {
             // NB: The drag end is taken exactly where the pointer is, including over the blank
             // region right of a short line. Snapping it to the right margin there -- as this used to

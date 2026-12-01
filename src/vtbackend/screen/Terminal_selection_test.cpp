@@ -1041,6 +1041,47 @@ TEST_CASE("Terminal.a_claimed_press_reports_the_selection_its_action_made_on_rel
     }
 }
 
+TEST_CASE("Terminal.a_click_the_pointer_shook_does_not_select", "[terminal]")
+{
+    // A pointer is never perfectly still between press and release. A shake of less than half a cell is
+    // still a click, even one across a cell boundary, and must not drag out a selection for the release
+    // to report: with copy-on-select, that release wiped the clipboard on every click into the window.
+    auto mock = MockTerm { PageSize { LineCount(2), ColumnCount(20) } };
+    mock.terminal.setCellPixelSize(vtbackend::ImageSize { vtbackend::Width(10), vtbackend::Height(20) });
+    mock.writeToScreen("abcdefghij");
+
+    using namespace vtbackend;
+    auto constexpr UiHandledHint = false;
+    // Cells are 10x20 pixels: x = 19 is the right edge of column 1, x = 22 already column 2.
+    auto const pixel = [](int x, int y) {
+        return PixelCoordinate { .x = { x }, .y = { y } };
+    };
+    auto const press = [&](CellLocation cell, PixelCoordinate at) {
+        mock.terminal.sendMouseMoveEvent(Modifier::None, cell, at, UiHandledHint);
+        (void) mock.terminal.sendMousePressEvent(Modifier::None, MouseButton::Left, cell, at, UiHandledHint);
+    };
+    auto const moveAndRelease = [&](CellLocation cell, PixelCoordinate at) {
+        mock.terminal.sendMouseMoveEvent(Modifier::None, cell, at, UiHandledHint);
+        mock.terminal.sendMouseReleaseEvent(Modifier::None, MouseButton::Left, at, UiHandledHint);
+    };
+
+    SECTION("a shake across a cell boundary is a click")
+    {
+        press(0_lineOffset + 1_columnOffset, pixel(19, 10));
+        moveAndRelease(0_lineOffset + 2_columnOffset, pixel(22, 11));
+        CHECK(mock.selectionCompletions == 0);
+        CHECK_FALSE(mock.terminal.selectionAvailable());
+    }
+
+    SECTION("half a cell is a drag")
+    {
+        press(0_lineOffset + 1_columnOffset, pixel(15, 10));
+        moveAndRelease(0_lineOffset + 4_columnOffset, pixel(45, 10));
+        CHECK(mock.selectionCompletions == 1);
+        CHECK(mock.terminal.extractSelectionText() == "bcde");
+    }
+}
+
 TEST_CASE("Terminal.a_word_walk_works_before_anyone_sets_the_delimiters", "[terminal]")
 {
     // A terminal nobody configured walks words by the delimiters its settings carry -- none, so blanks

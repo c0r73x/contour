@@ -4943,10 +4943,15 @@ class Terminal: public IStatusLinePublishTarget
 
     /// Tests if the text selection should be extended by the given mouse position or not.
     ///
+    /// A selection still waiting for its first drag extends only once the pointer is half a cell or more
+    /// from the pixel the press went down on, along either axis: until then the press is a click.
+    /// @param newPosition The grid cell under the pointer now.
+    /// @param pixelPosition The pointer's pixel position now.
     /// @retval false if either no selection is available, selection is complete, or the new pixel position is
     /// not enough into the next grid cell yet
     /// @retval true otherwise
-    bool shouldExtendSelectionByMouse(CellLocation newPosition, PixelCoordinate pixelPosition) const noexcept;
+    [[nodiscard]] bool shouldExtendSelectionByMouse(CellLocation newPosition,
+                                                    PixelCoordinate pixelPosition) const noexcept;
 
     // Tests if the App mouse protocol is explicitly being bypassed by the user,
     // by pressing a special bypass modifier (usually Shift).
