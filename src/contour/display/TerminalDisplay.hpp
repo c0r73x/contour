@@ -316,7 +316,6 @@ class TerminalDisplay: public QQuickItem, public session::DisplaySurface
     // terminal events
     void scheduleRedraw() final;
     void renderBufferUpdated() final;
-    void onSelectionCompleted();
     void bufferChanged(vtbackend::ScreenType) final;
     void setScreenshotOutput(ScreenshotOutput where) final { _saveScreenshot = std::move(where); }
     // }}}

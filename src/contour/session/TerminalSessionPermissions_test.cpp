@@ -1030,6 +1030,28 @@ TEST_CASE("TerminalSession: onSelectionCompleted honours the configured on-mouse
     }
 }
 
+TEST_CASE("TerminalSession: copy-on-select copies a selection but never an empty one",
+          "[contour][session][selection]")
+{
+    // A click completes a selection of nothing. Copying its empty text wiped what the clipboard held,
+    // typically what was just copied in another application to be pasted here.
+    TestApp testApp;
+    testApp.app().config().onMouseSelection = contour::config::SelectionAction::CopyToClipboard;
+    auto session = makeDisplaylessSession(testApp.app());
+    QClipboard* clipboard = QGuiApplication::clipboard();
+    if (clipboard == nullptr)
+        SKIP("no clipboard on this platform");
+    clipboard->setText(QStringLiteral("copied elsewhere"));
+
+    session->onSelectionCompleted();
+    CHECK(clipboard->text() == QStringLiteral("copied elsewhere"));
+
+    session->terminal().writeToScreen("selected");
+    core::locked(session->terminal(), [&] { session->terminal().selectAll(); });
+    session->onSelectionCompleted();
+    CHECK(clipboard->text().startsWith(QStringLiteral("selected")));
+}
+
 TEST_CASE("TerminalSession: QAbstractItemModel surface exposes the session id read-only",
           "[contour][session][model]")
 {

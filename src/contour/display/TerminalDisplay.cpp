@@ -2330,22 +2330,6 @@ void TerminalDisplay::closeDisplay()
     emit terminated();
 }
 
-void TerminalDisplay::onSelectionCompleted()
-{
-    // Like scheduleRedraw(), this can be reached from the backend thread during a split-pane session
-    // hand-off, when this display's _session was just nulled by releaseSession(). Extracting the selection
-    // then would dereference the null session via terminal(); a released display owns no selection, so bail.
-    if (!hasSession())
-        return;
-
-    if (QClipboard* clipboard = QGuiApplication::clipboard(); clipboard != nullptr)
-    {
-        string const text = terminal().extractSelectionText();
-        clipboard->setText(QString::fromUtf8(text.c_str(), static_cast<int>(text.size())),
-                           QClipboard::Selection);
-    }
-}
-
 void TerminalDisplay::bufferChanged(vtbackend::ScreenType type)
 {
     // Through the shape enum rather than setCursor() directly, so this agrees with every other place

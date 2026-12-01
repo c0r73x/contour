@@ -2974,29 +2974,36 @@ void TerminalSession::applyPendingRerun(PermissionDecision decision, PermissionM
         noteInterruption(std::nullopt);
 }
 
+namespace
+{
+    /// Where a finished mouse selection is copied to.
+    /// @param action The configured on-mouse-selection action.
+    /// @return The clipboard targets it names; none for SelectionAction::Nothing.
+    [[nodiscard]] constexpr vtbackend::ClipboardTargets selectionCopyTargets(
+        config::SelectionAction action) noexcept
+    {
+        switch (action)
+        {
+            case config::SelectionAction::CopyToClipboard: return vtbackend::ClipboardTarget::Clipboard;
+            case config::SelectionAction::CopyToSelectionClipboard:
+                return vtbackend::ClipboardTarget::PrimarySelection;
+            case config::SelectionAction::Nothing: break;
+        }
+        return {};
+    }
+} // namespace
+
 void TerminalSession::onSelectionCompleted()
 {
-    switch (_config.onMouseSelection.value())
-    {
-        case config::SelectionAction::CopyToSelectionClipboard:
-            if (QClipboard* clipboard = QGuiApplication::clipboard();
-                clipboard != nullptr && clipboard->supportsSelection())
-            {
-                string const text = terminal().extractSelectionText();
-                clipboard->setText(QString::fromUtf8(text.c_str(), static_cast<int>(text.size())),
-                                   QClipboard::Selection);
-            }
-            break;
-        case config::SelectionAction::CopyToClipboard:
-            if (QClipboard* clipboard = QGuiApplication::clipboard(); clipboard != nullptr)
-            {
-                string const text = terminal().extractSelectionText();
-                clipboard->setText(QString::fromUtf8(text.c_str(), static_cast<int>(text.size())),
-                                   QClipboard::Clipboard);
-            }
-            break;
-        case config::SelectionAction::Nothing: break;
-    }
+    auto const targets = selectionCopyTargets(_config.onMouseSelection.value());
+    // Checked before extracting: a primary-selection copy on macOS has nowhere to land.
+    if (platform::reachableClipboardTargets(targets).none())
+        return;
+    // An empty selection is a click, not a copy, as copyExplicitly() holds for the copy chord: writing it
+    // would wipe what the clipboard held.
+    auto const text = terminal().extractSelectionText();
+    if (!text.empty())
+        platform::copyToClipboard(text, targets);
 }
 
 void TerminalSession::requestWindowResize(LineCount lines, ColumnCount columns)

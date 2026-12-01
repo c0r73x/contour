@@ -33,6 +33,14 @@ enum class PrimarySelectionSupport : uint8_t
                : targets;
 }
 
+/// Narrows @p targets to those this desktop has (see reachableTargets()), so a caller can skip building
+/// text that would land nowhere.
+///
+/// GUI THREAD ONLY, as copyToClipboard() is.
+/// @param targets Where a copy is to land.
+/// @return The targets it would land in; empty when none exists here or there is no clipboard at all.
+[[nodiscard]] vtbackend::ClipboardTargets reachableClipboardTargets(vtbackend::ClipboardTargets targets);
+
 /// Puts @p data, as UTF-8 text, on each of @p targets the desktop has (see reachableTargets()).
 ///
 /// The clipboard is an ambient, application-wide resource — hence platform/, not the terminal view that
