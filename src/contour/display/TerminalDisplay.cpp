@@ -944,11 +944,13 @@ void TerminalDisplay::createRenderer()
 
     // applyFontDPI()'s no-render-target branch already refreshed the WM hints — but against the
     // still-stale (pre-correction) cell size, because the staged DPI was only materialized just above.
-    // Refresh them now that the corrected cell size is live.
-    if (window())
-    {
-        notifyCellGeometryChanged();
-    }
+    // Refresh them now that the corrected cell size is live -- on the GUI thread: createRenderer() runs on
+    // the render thread, and the hint refresh ends in QWindow::setMinimumSize(), which on macOS touches
+    // NSWindow geometry (title-bar buttons) and aborts the process off the main thread.
+    post([this]() {
+        if (_session && window())
+            notifyCellGeometryChanged();
+    });
 
     auto const textureTileSize = gridMetrics().cellSize;
     // The render target size is this item's device-pixel extent (the bottom-left-origin reference for the
