@@ -758,58 +758,32 @@ void SessionHost::settleStartDirectory(SessionSpawnRequest& request) const
 
 std::optional<SessionId> SessionHost::seedSession(SessionSpawnRequest const& incoming, SpawnIds const& ids)
 {
-    auto const id = SessionId { _nextSessionId++ };
-    auto request = placedRequest(incoming, ids);
-    auto spawn = resolveSpawn(request, id);
-    auto& requestedSettings = spawn.settings;
-    auto& profileName = spawn.profileName;
-    auto pty = takeSpareShell(ids, spawn);
-    if (!pty)
-        pty = makePty(spawn);
-    if (!pty)
+    auto session = takeSpareSession(ids);
+    if (!session)
     {
-        // Until this line existed, a shell that could not be spawned produced NOTHING: the
-        // caller saw a null tab and the user saw a client that had simply not opened a pane.
-        errorLog()("session {}: PTY factory failed; no session created", id.value);
-        return std::nullopt;
+        auto const id = SessionId { _nextSessionId++ };
+        session = buildSession(id, resolveSpawn(placedRequest(incoming, ids), id));
+        if (!session)
+            return std::nullopt;
     }
-
-    // A request's settings are re-normalized rather than taken as given: they can have travelled in
-    // from a client, and this is the one funnel every session passes through.
-    auto settings = requestedSettings ? hostedSessionSettings(*requestedSettings) : _settings;
-    // Born under the preference the latest client stated, so its very first snapshot shows the palette it
-    // displays; the sessions the host builds light need no record, as it is what an absent one means.
+    auto const id = session->id();
+    // Recorded for whichever was built: a session the host builds light needs no record, as it is what an
+    // absent one means.
     if (_profiles && _defaultColorPreference != HostedColorPreference)
-    {
-        settings.colorPalette = _profiles->colorPalette(profileName, _defaultColorPreference);
         _colorPreferences.insert_or_assign(id.value, _defaultColorPreference);
-    }
 
-    // The terminal must open at the same size as its PTY: the client area, not the factory
-    // settings' default — and not a size a requesting client named either, since the host projects
-    // the pane tree onto the client area itself.
-    settings.pageSize = _pageSize;
-    if (!profileName.empty())
-        sessionLog()("session {}: spawning under profile '{}'", id.value, profileName);
-    else if (request.settings)
-        sessionLog()("session {}: spawning with the requesting client's emulation settings ({})",
-                     id.value,
-                     settings.terminalId);
-
-    auto session = makeHostedSession(
-        id, std::move(pty), std::move(settings), std::move(profileName), spawn.settingsOrigin);
-
-    // Before the pump starts: the seed assumes nothing else writes to the terminal.
-    if (request.restoredHistory)
-        seedRestoredHistory(session->terminal(), *request.restoredHistory, request.restoredDivider);
+    // Before the pump starts: the seed assumes nothing else writes to the terminal. A spare, whose pump runs,
+    // carries no history: a restored pane keeps the ids it had, which no spare was told.
+    if (incoming.restoredHistory)
+        seedRestoredHistory(session->terminal(), *incoming.restoredHistory, incoming.restoredDivider);
     installSession(std::move(session));
     _objects.bind(id, ids.pane);
     if (incoming.presetIds)
         _objects.setName(ObjectRef { ObjectKind::Pane, ids.pane }, incoming.presetIds->paneName);
     _pendingSessionId = id;
-    if (!request.initialInput.empty())
-        holdInitialInput(id, request.initialInput);
-    if (!request.interruptedCommand.empty())
+    if (!incoming.initialInput.empty())
+        holdInitialInput(id, incoming.initialInput);
+    if (!incoming.interruptedCommand.empty())
     {
         // The newest record is the seeded history's, every one of them finished: what the shell mints
         // next has a higher id.
@@ -820,7 +794,7 @@ std::optional<SessionId> SessionHost::seedSession(SessionSpawnRequest const& inc
         }();
         _interruptions.insert_or_assign(
             id.value,
-            Interruption { .commandLine = vtbackend::truncatedCommandLine(request.interruptedCommand),
+            Interruption { .commandLine = vtbackend::truncatedCommandLine(incoming.interruptedCommand),
                            .after = after });
     }
     sessionLog()("session {} spawned at {}x{} ({} live)",
@@ -829,6 +803,45 @@ std::optional<SessionId> SessionHost::seedSession(SessionSpawnRequest const& inc
                  unbox(_pageSize.lines),
                  _sessions.size());
     return id;
+}
+
+vtbackend::Settings SessionHost::sessionSettingsFor(ResolvedSpawn const& spawn) const
+{
+    // A request's settings are re-normalized rather than taken as given: they can have travelled in from a
+    // client, and this is the one funnel every session passes through.
+    return spawn.settings ? hostedSessionSettings(*spawn.settings) : _settings;
+}
+
+std::unique_ptr<HostedSession> SessionHost::buildSession(SessionId id, ResolvedSpawn spawn)
+{
+    auto pty = makePty(spawn);
+    if (!pty)
+    {
+        // Until this line existed, a shell that could not be spawned produced NOTHING: the
+        // caller saw a null tab and the user saw a client that had simply not opened a pane.
+        errorLog()("session {}: PTY factory failed; no session created", id.value);
+        return nullptr;
+    }
+
+    auto settings = sessionSettingsFor(spawn);
+    // Born under the preference the latest client stated, so its very first snapshot shows the palette it
+    // displays.
+    if (_profiles && _defaultColorPreference != HostedColorPreference)
+        settings.colorPalette = _profiles->colorPalette(spawn.profileName, _defaultColorPreference);
+
+    // The terminal must open at the same size as its PTY: the client area, not the factory
+    // settings' default — and not a size a requesting client named either, since the host projects
+    // the pane tree onto the client area itself.
+    settings.pageSize = _pageSize;
+    if (!spawn.profileName.empty())
+        sessionLog()("session {}: spawning under profile '{}'", id.value, spawn.profileName);
+    else if (spawn.settingsOrigin == SettingsOrigin::Client)
+        sessionLog()("session {}: spawning with the requesting client's emulation settings ({})",
+                     id.value,
+                     settings.terminalId);
+
+    return makeHostedSession(
+        id, std::move(pty), std::move(settings), std::move(spawn.profileName), spawn.settingsOrigin);
 }
 
 std::unique_ptr<HostedSession> SessionHost::makeHostedSession(SessionId id,
@@ -1371,9 +1384,10 @@ std::string SessionHost::defaultWorkspaceName(SessionSpawnRequest const& request
 vtworkspace::Workspace* SessionHost::createWorkspace(SessionSpawnRequest const& request)
 {
     // The spare shell, when it runs what this workspace asks for, was told the ids it is made with, and
-    // seedSession() takes it; the next workspace then gets a spare of its own.
+    // seedSession() takes it; the next workspace then gets a spare of its own, made for what this one asked.
     auto const ids = workspaceIdsFor(request);
     auto const seeded = seedSession(request, ids);
+    rememberSpareRequest(request);
     if (!_spare)
         schedulePrestart();
     if (!seeded)
@@ -1679,7 +1693,7 @@ SizeChange SessionHost::resolveAuthoritativeArea()
     _pageSize = *resolved;
     // The spare shell follows, so that the window taking it finds a prompt drawn at its own size.
     if (_spare)
-        _spare->pty->resizeScreen(_pageSize);
+        std::ignore = resizeTerminal(_spare->session->terminal(), _pageSize);
     return SizeChange::Applied;
 }
 
@@ -1974,20 +1988,25 @@ void SessionHost::pushCellPixelSize(vtbackend::Terminal& backing) const
     backing.changeCellPixelSize(cellPixelSize());
 }
 
+SizeChange SessionHost::resizeTerminal(vtbackend::Terminal& backing, vtpty::PageSize size) const
+{
+    auto const guard = std::lock_guard { backing };
+    // Ask the terminal what this request becomes rather than comparing the raw request:
+    // resizeScreen clamps it (a total page must leave room for the status line), so a size
+    // that differs from the current one can still be a no-op once clamped.
+    auto const total = backing.clampedTotalPageSize(size);
+    if (total == backing.totalPageSize())
+        return SizeChange::Unchanged;
+    // The host's cell rides along, on the total-page basis resizeScreen divides by: a report that moves
+    // grid and cell at once resizes the PTY once, and a grid resize alone keeps the cell.
+    backing.resizeScreen(size, cellPixelSize() * total);
+    return SizeChange::Applied;
+}
+
 SizeChange SessionHost::resizeLocked(SessionId session, vtbackend::Terminal& backing, vtpty::PageSize size)
 {
-    {
-        auto const guard = std::lock_guard { backing };
-        // Ask the terminal what this request becomes rather than comparing the raw request:
-        // resizeScreen clamps it (a total page must leave room for the status line), so a size
-        // that differs from the current one can still be a no-op once clamped.
-        auto const total = backing.clampedTotalPageSize(size);
-        if (total == backing.totalPageSize())
-            return SizeChange::Unchanged;
-        // The host's cell rides along, on the total-page basis resizeScreen divides by: a report that moves
-        // grid and cell at once resizes the PTY once, and a grid resize alone keeps the cell.
-        backing.resizeScreen(size, cellPixelSize() * total);
-    }
+    if (resizeTerminal(backing, size) == SizeChange::Unchanged)
+        return SizeChange::Unchanged;
 
     // Outside the guard above: an observer resyncs the session, which takes the very lock this
     // function was holding. Announced unconditionally rather than by the requesting connection —
@@ -2073,6 +2092,12 @@ void SessionHost::replaceProfiles(std::shared_ptr<ProfileCatalog const> profiles
     if (!profiles)
         return;
     _profiles = std::move(profiles);
+    // The spare shell runs what the catalog said before, and its terminal is set up so.
+    if (_spare)
+    {
+        _spare.reset();
+        schedulePrestart();
+    }
     // Every extension's breaker closes, so that a session built from here on may start an extension whose
     // host process kept dying again; a reload rebuilds no running session's extensions.
     if (_extensions)
@@ -2327,6 +2352,16 @@ std::expected<void, OperationError> SessionHost::performOperation(proto::Perform
     return {};
 }
 
+void SessionHost::reseedPalette(HostedSession& session, vtbackend::ColorPreference preference) const
+{
+    if (!_profiles)
+        return;
+    auto const palette = _profiles->colorPalette(session.profileName(), preference);
+    auto& terminal = session.terminal();
+    auto const guard = std::lock_guard { terminal };
+    terminal.resetColorPalette(palette);
+}
+
 void SessionHost::adoptColorPreference(vtbackend::ColorPreference preference)
 {
     _defaultColorPreference = preference;
@@ -2349,12 +2384,7 @@ void SessionHost::applyColorPreference(SessionId session, vtbackend::ColorPrefer
         return;
     _colorPreferences.insert_or_assign(session.value, preference);
     tellStructure(&StructureEvents::colorPreferenceChanged, session);
-    auto const palette = _profiles->colorPalette(hostedSession.profileName(), preference);
-    {
-        auto& terminal = hostedSession.terminal();
-        auto const guard = std::lock_guard { terminal };
-        terminal.resetColorPalette(palette);
-    }
+    reseedPalette(hostedSession, preference);
     // Outside the lock, as performOperation() announces any operation: every attached client's mirror
     // follows.
     fanOutStream(&SessionStreamEvents::sessionScreenUpdated, session);
@@ -2528,68 +2558,92 @@ SessionHost::SpawnIds SessionHost::freshIdsFor(SessionSpawnRequest const& reques
 SessionHost::SpawnIds SessionHost::workspaceIdsFor(SessionSpawnRequest const& request)
 {
     // A restored or handed-over workspace keeps the ids it had, which no spare was told; a workspace asking
-    // for another shell than the spare's (a profile, a directory, a command) leaves it to the next one.
-    if (_spare && !request.presetIds
-        && _spare->runs(resolveSpawn(placedRequest(request, _spare->ids), SessionId { _nextSessionId })))
+    // for another shell than the spare's (a profile, a directory, a command, other settings) leaves it to
+    // the next one.
+    if (!request.presetIds && !request.restoredHistory && spareRuns(request))
         return _spare->ids;
     return freshIdsFor(request);
 }
 
-bool SessionHost::SpareShell::runs(ResolvedSpawn const& spawn) const
+bool SessionHost::spareRuns(SessionSpawnRequest const& request) const
 {
-    return shell == spawn.commandOverride && sandbox == spawn.sandbox;
+    if (!_spare)
+        return false;
+    // The id only names the session in what resolving logs; the spare's is the one it would be.
+    auto const spawn = resolveSpawn(placedRequest(request, _spare->ids), _spare->session->id());
+    // The spare's terminal answered its shell's startup queries already, under the settings it was built
+    // with: the spawn must have built the same terminal. What the wire form leaves out is the daemon's own,
+    // or the named profile's, which a reload replaces the spare for (replaceProfiles()).
+    auto const& session = *_spare->session;
+    return _spare->spawn.commandOverride == spawn.commandOverride && _spare->spawn.sandbox == spawn.sandbox
+           && session.profileName() == spawn.profileName && session.settingsOrigin() == spawn.settingsOrigin
+           && session.statedSettings() == toWireSessionSettings(sessionSettingsFor(spawn));
 }
 
-std::unique_ptr<vtpty::Pty> SessionHost::takeSpareShell(SpawnIds const& ids, ResolvedSpawn const& spawn)
+std::unique_ptr<HostedSession> SessionHost::takeSpareSession(SpawnIds const& ids)
 {
     if (!_spare || _spare->ids != ids)
         return nullptr;
-    auto pty = std::move(_spare->pty);
-    auto const matches = _spare->runs(spawn);
+    auto spare = std::move(*_spare);
     _spare.reset();
-    if (!matches)
-    {
-        sessionLog()("the prestarted shell is not the one asked for; spawning a fresh one");
-        return nullptr;
-    }
-    auto const* const child = dynamic_cast<vtpty::ChildProcess const*>(pty.get());
+    auto& session = *spare.session;
+    auto const* const child = session.process();
     if (child != nullptr && child->checkStatus())
     {
         sessionLog()("the prestarted shell has ended; spawning a fresh one");
         return nullptr;
     }
-    sessionLog()("taking the prestarted shell");
-    return pty;
+    // Born under the preference stated then; a client stating another since is what it is shown in.
+    if (spare.colors != _defaultColorPreference)
+        reseedPalette(session, _defaultColorPreference);
+    // Its size followed the client area all along (resolveAuthoritativeArea()); the cell size did not.
+    pushCellPixelSize(session.terminal());
+    sessionLog()("taking the prestarted shell (session {})", session.id().value);
+    return std::move(spare.session);
 }
 
 void SessionHost::prestartShell()
 {
     if (_spareHold != SpareHold::None || _spare)
         return;
-    // Exactly what createWorkspace() spawns for a request that names nothing, under the ids it will make the
-    // workspace with: the shell's environment carries them.
-    auto const ids = freshIdsFor(SessionSpawnRequest {});
-    auto spawn = resolveSpawn(placedRequest(SessionSpawnRequest {}, ids), SessionId { _nextSessionId });
-    auto pty = makePty(spawn);
-    if (!pty)
+    // Exactly what createWorkspace() builds for the request the latest window made (@see _spareRequest),
+    // under the ids it will make the workspace with: the shell's environment carries them.
+    auto const ids = freshIdsFor(_spareRequest);
+    auto const id = SessionId { _nextSessionId++ };
+    auto spawn = resolveSpawn(placedRequest(_spareRequest, ids), id);
+    auto session = buildSession(id, spawn);
+    if (!session)
     {
         errorLog()("the shell to prestart could not be made; the next workspace spawns its own");
         return;
     }
-    auto const started = pty->start();
-    if (!started)
-    {
-        errorLog()("the shell to prestart did not start: {}", started.error());
-        return;
-    }
-    if (!started->diagnostic.empty())
-        sessionLog()("prestarted shell: {}", started->diagnostic);
-    sessionLog()("prestarted a shell for the next workspace at {}x{}",
+    // Pumped from the start, though no client sees it yet: its terminal answers what the shell asks as it
+    // starts (DA1, OSC 11, the kitty keyboard), which a shell waits on for seconds, and draws its prompt.
+    // Unregistered, so whatever its pump posts finds no session -- but its end (settleEnd()).
+    if (_pumping == SessionPumping::Threaded)
+        session->start();
+    sessionLog()("prestarted a shell for the next workspace (session {}) at {}x{}",
+                 id.value,
                  unbox(_pageSize.columns),
                  unbox(_pageSize.lines));
-    _spare = SpareShell {
-        .ids = ids, .shell = std::move(spawn.commandOverride), .sandbox = spawn.sandbox, .pty = std::move(pty)
-    };
+    _spare = SpareShell { .ids = ids,
+                          .spawn = std::move(spawn),
+                          .colors = _defaultColorPreference,
+                          .session = std::move(session) };
+}
+
+void SessionHost::rememberSpareRequest(SessionSpawnRequest const& request)
+{
+    // A restored workspace says nothing of what the next window asks for.
+    if (request.presetIds)
+        return;
+    _spareRequest = SessionSpawnRequest { .settings = request.settings, .profileName = request.profileName };
+    if (!_spare || spareRuns(_spareRequest))
+        return;
+    // Built for what windows asked for before (the host's defaults, until the first one came): it would never
+    // be taken.
+    sessionLog()("the prestarted shell is not what windows ask for; replacing it");
+    _spare.reset();
 }
 
 void SessionHost::schedulePrestart()
@@ -2696,7 +2750,16 @@ void SessionHost::settleEnd(SessionId session)
 {
     auto const it = _sessions.find(session.value);
     if (it == _sessions.end())
+    {
+        // The spare shell ended before a window took it. None is started in its place until a workspace is
+        // made, lest a shell that cannot start be started over and over.
+        if (_spare && _spare->session->id() == session)
+        {
+            sessionLog()("the prestarted shell (session {}) ended before it was taken", session.value);
+            _spare.reset();
+        }
         return;
+    }
     auto& hosted = *it->second;
     if (!hosted.awaitsAnnouncedStatus())
     {

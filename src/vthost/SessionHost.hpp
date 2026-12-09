@@ -2049,17 +2049,33 @@ class SessionHost final: public vtworkspace::ModelEvents
     ///         settled (settleStartDirectory()).
     [[nodiscard]] SessionSpawnRequest placedRequest(SessionSpawnRequest request, SpawnIds const& ids) const;
 
-    /// A shell started ahead of the next new workspace (@see SessionHostConfig::prestart).
+    /// @param spawn What a spawn runs with.
+    /// @return The settings its terminal is built with: the client's or profile's, normalized; else the
+    /// host's.
+    [[nodiscard]] vtbackend::Settings sessionSettingsFor(ResolvedSpawn const& spawn) const;
+
+    /// Builds the session a spawn asks for: its PTY made, its terminal at the host's page size and in the
+    /// palette of the preference clients stated last. Neither started nor registered (@see installSession()).
+    /// @param id The session's id.
+    /// @param spawn What it runs with.
+    /// @return The session; null when the PTY factory failed, which is logged.
+    [[nodiscard]] std::unique_ptr<HostedSession> buildSession(vtworkspace::SessionId id, ResolvedSpawn spawn);
+
+    /// Resizes @p backing's page to @p size, the host's cell riding along, unless that changes nothing once
+    /// clamped. Announces nothing (@see resizeLocked()).
+    /// @param backing The terminal, unlocked.
+    /// @param size The page size asked for.
+    /// @return Whether its page changed.
+    [[nodiscard]] SizeChange resizeTerminal(vtbackend::Terminal& backing, vtpty::PageSize size) const;
+
+    /// A shell started ahead of the next new workspace (@see SessionHostConfig::prestart): a whole session,
+    /// pumped but not registered, so that its terminal answers the shell's startup queries while it waits.
     struct SpareShell
     {
-        SpawnIds ids; ///< What it was told it lives in: the ids that workspace is made with.
-        std::optional<vtpty::Process::ExecInfo> shell; ///< What it runs (ResolvedSpawn::commandOverride).
-        std::optional<SandboxEscape> sandbox;          ///< Under which policy (ResolvedSpawn::sandbox).
-        std::unique_ptr<vtpty::Pty> pty;               ///< Its device, started.
-
-        /// @param spawn What a spawn runs with.
-        /// @return Whether this shell is what it runs: the same shell under the same sandbox policy.
-        [[nodiscard]] bool runs(ResolvedSpawn const& spawn) const;
+        SpawnIds ids;        ///< What it was told it lives in: the ids that workspace is made with.
+        ResolvedSpawn spawn; ///< What it runs with: the shell, its sandbox, its profile and settings' origin.
+        vtbackend::ColorPreference colors;      ///< The preference its palette was built for.
+        std::unique_ptr<HostedSession> session; ///< The session, pumped unless the host pumps none.
     };
 
     /// @param request What a new workspace is made for.
@@ -2071,18 +2087,32 @@ class SessionHost final: public vtworkspace::ModelEvents
     ///         @p request restores none of its own; else freshIdsFor()'s.
     [[nodiscard]] SpawnIds workspaceIdsFor(SessionSpawnRequest const& request);
 
-    /// Hands over the spare shell when it is what this spawn asks for: made for exactly @p ids, running
-    /// exactly @p spawn's shell, and not ended since. A spare made for @p ids that does not match is dropped,
-    /// as its ids are now another shell's; one made for other ids waits on.
-    /// @param ids The UUIDs the spawn carries.
-    /// @param spawn What it runs.
-    /// @return The spare's device, at the current page size (resolveAuthoritativeArea() keeps it there); null
-    ///         for none, for which the spawn makes its own.
-    [[nodiscard]] std::unique_ptr<vtpty::Pty> takeSpareShell(SpawnIds const& ids, ResolvedSpawn const& spawn);
+    /// @param request What a new workspace is made for.
+    /// @return Whether a spare shell waits that runs what @p request asks for, placed as that workspace's
+    ///         first pane: the same shell under the same sandbox policy, profile and terminal settings.
+    [[nodiscard]] bool spareRuns(SessionSpawnRequest const& request) const;
 
-    /// Starts the spare shell, unless one waits already or a live upgrade is on its way (@see _spareHold). A
-    /// spawn that fails is logged and leaves none: the next workspace spawns its own. Loop thread.
+    /// Hands over the spare shell when it was made for @p ids -- which workspaceIdsFor() gives out only
+    /// once spareRuns() held -- and has not ended since. A spare made for other ids waits on.
+    /// @param ids The UUIDs the spawn carries.
+    /// @return The spare's session, with the cell size and the palette of the preference clients stated
+    ///         last, not yet registered; null for none, for which the spawn builds its own.
+    [[nodiscard]] std::unique_ptr<HostedSession> takeSpareSession(SpawnIds const& ids);
+
+    /// Re-seeds @p session's palette from its profile, for @p preference.
+    /// @param session The session.
+    /// @param preference The color preference its palette is for.
+    void reseedPalette(HostedSession& session, vtbackend::ColorPreference preference) const;
+
+    /// Starts the spare shell for @ref _spareRequest, unless one waits already or a live upgrade is on its
+    /// way (@see _spareHold). A spawn that fails is logged and leaves none: the next workspace spawns its
+    /// own. Loop thread.
     void prestartShell();
+
+    /// Notes what a new workspace asked for, as what the next window will ask for, and drops a waiting spare
+    /// that would not run it. A restored workspace's request is no such note.
+    /// @param request What createWorkspace() was asked for.
+    void rememberSpareRequest(SessionSpawnRequest const& request);
 
     /// Has prestartShell() run on the loop's next turn, so that the spawn delays no reply in flight; nothing
     /// while prestarting is off.
@@ -2446,6 +2476,9 @@ class SessionHost final: public vtworkspace::ModelEvents
     ShellPrestart _prestart;                ///< @see SessionHostConfig::prestart
     SpareHold _spareHold = SpareHold::None; ///< @see SpareHold
     std::optional<SpareShell> _spare;       ///< The shell waiting for the next new workspace; none for none.
+    /// What the spare shell is made for: the settings and profile the latest new workspace asked for (its
+    /// directory and command aside), the host's defaults until one did.
+    SessionSpawnRequest _spareRequest;
     /// Where every session this host spawns looks up the paths printed on its screen.
     core::platform::FileSystem const& _fileSystem;
     /// Where every session's `{Git}` looks up its branch. Declared before _sessions, so that its probe thread

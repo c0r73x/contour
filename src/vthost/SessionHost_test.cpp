@@ -4266,6 +4266,75 @@ TEST_CASE("a live upgrade lets the prestarted shell go until it is rolled back",
     CHECK(h.seen.size() == 2);
 }
 
+TEST_CASE("a prestarted shell is answered while it waits for its workspace", "[vthost][host][prestart]")
+{
+    // A shell asks its terminal what it is as it starts (fish: DA1) and waits for the answer -- fish for ten
+    // seconds, then warns and disables what it would have used it for. The spare's shell starts long before a
+    // window takes it, so a spare nobody reads made every window's shell time out. Its terminal answers
+    // instead, from the moment the shell starts.
+    auto const source = core::net::makeDefaultBackend();
+    auto loop = core::net::EventLoop { *source };
+    auto ptys = std::vector<vthost::testing::StallingPty*> {};
+    auto host =
+        SessionHost { loop,
+                      [&ptys](vtbackend::PageSize size, std::optional<vtpty::Process::ExecInfo> const&) {
+                          auto made = std::make_unique<vthost::testing::StallingPty>(size);
+                          ptys.push_back(made.get());
+                          return made;
+                      },
+                      vtbackend::Settings {},
+                      core::defaultEnvironment(),
+                      vthost::SessionHostConfig { .pumping = vthost::SessionPumping::Threaded,
+                                                  .prestart = vthost::ShellPrestart::NextWorkspace } };
+
+    auto const runUntil = [&loop](auto const& done) {
+        auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds { 10 };
+        while (!done() && std::chrono::steady_clock::now() < deadline)
+            std::ignore = loop.runOnce(std::chrono::milliseconds { 10 });
+        return done();
+    };
+    REQUIRE(runUntil([&ptys] { return !ptys.empty(); }));
+    auto* const spare = ptys.front();
+
+    spare->sendOutput("\033[c");
+    CHECK(runUntil([spare] { return spare->written().contains("\033[?"); }));
+
+    // The window that comes later takes that very shell, its answer already given.
+    auto* workspace = host.createWorkspace();
+    REQUIRE(workspace != nullptr);
+    CHECK(ptys.size() == 1);
+    auto const* tab = workspace->activeTab();
+    REQUIRE(tab != nullptr);
+    CHECK(host.terminal(tab->rootPane()->session()) != nullptr);
+}
+
+TEST_CASE("a prestarted shell follows what windows ask their sessions to run under",
+          "[vthost][host][prestart]")
+{
+    auto h = prestartingHarness();
+    h.turn();
+    REQUIRE(h.seen.size() == 1);
+
+    // A client states settings of its own: the spare, made under the host's, is not what it asked for.
+    auto settings = vtbackend::Settings {};
+    settings.historyLimits.capacity = vtbackend::LineCount(42);
+    auto const request = vthost::SessionSpawnRequest { .settings = settings };
+    REQUIRE(h.host.createWorkspace(request) != nullptr);
+    REQUIRE(h.seen.size() == 2);
+
+    // The spare is replaced by one made as that window asked, which the next such window takes.
+    h.turn();
+    REQUIRE(h.seen.size() == 3);
+    auto* second = h.host.createWorkspace(request);
+    REQUIRE(second != nullptr);
+    CHECK(h.seen.size() == 3);
+    auto const* tab = second->activeTab();
+    REQUIRE(tab != nullptr);
+    auto const* terminal = h.host.terminal(tab->rootPane()->session());
+    REQUIRE(terminal != nullptr);
+    CHECK(terminal->settings().historyLimits.capacity
+          == vtbackend::MaxHistoryLineCount { vtbackend::LineCount(42) });
+}
 TEST_CASE("startup layout panes share their tab's and workspace's ids", "[vthost][host][ids]")
 {
     auto tab = vtworkspace::LayoutTab {};
