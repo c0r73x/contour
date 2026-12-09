@@ -46,6 +46,9 @@ class [[nodiscard]] Process: public Pty, public ChildProcess
         Environment env;
         /// Variables dropped from the inherited environment (an `env` entry of the same name still applies).
         std::vector<std::string> removedEnvironment;
+
+        /// @return Whether both run the same program, with the same arguments, directory and environment.
+        [[nodiscard]] bool operator==(ExecInfo const&) const = default;
     };
 
     //! Returns login shell of current user.

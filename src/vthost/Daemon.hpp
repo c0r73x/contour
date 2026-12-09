@@ -40,6 +40,7 @@
 #include <vthost/ProfileCatalog.hpp>
 #include <vthost/RelocationRequest.hpp>
 #include <vthost/SessionSettings.hpp>
+#include <vthost/ShellPrestart.hpp>
 #include <vthost/ShutdownSignals.hpp>
 #include <vthost/StartContinuity.hpp>
 #include <vthost/WorkspacePersistenceConfig.hpp>
@@ -193,6 +194,9 @@ struct DaemonConfig
     /// remembered or persisted, since only a size a client reported is. See
     /// SessionHostConfig::defaultCellPixelSize.
     vtpty::ImageSize defaultCellPixelSize = DefaultCellPixelSize;
+    /// Whether the daemon keeps a shell started for the next new workspace (`daemon.prestart_shell`). Read
+    /// once, at start. See SessionHostConfig::prestart.
+    ShellPrestart prestart = ShellPrestart::Off;
     /// What the daemon's own configuration says of kitty file media (`images.kitty_file_*`); its environment,
     /// home and user complete the policy every hosted local session reads files under. Read once, at start:
     /// a configuration reload leaves it. Never part of a session's settings on the wire, so no client widens

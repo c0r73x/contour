@@ -3400,6 +3400,8 @@ void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& 
         where.historyLimit = value;
     }
 
+    loadGuarded(child, "prestart_shell", where.prestartShell);
+
     loadGuarded(child, "detach_on_close", where.detachOnClose);
     loadGuarded(child, "reattach_hidden", where.reattachHidden);
     loadFromEntry(child, "restore", where.restore);

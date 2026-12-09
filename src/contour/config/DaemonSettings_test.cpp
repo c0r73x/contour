@@ -148,6 +148,13 @@ TEST_CASE("a null daemon.default_cell_pixel_size keeps the default", "[config][d
           == vtbackend::ImageSize { vtbackend::Width(10), vtbackend::Height(20) });
 }
 
+TEST_CASE("daemon.prestart_shell is off unless turned on", "[config][daemon]")
+{
+    CHECK_FALSE(contour::config::Config {}.daemon.value().prestartShell);
+    CHECK(loadConfigFromYaml("daemon:\n  prestart_shell: true\n").daemon.value().prestartShell);
+    CHECK_FALSE(loadConfigFromYaml("daemon:\n  prestart_shell: false\n").daemon.value().prestartShell);
+}
+
 TEST_CASE("daemon.keeper.restart_hung is on unless turned off", "[config][daemon]")
 {
     CHECK(contour::config::Config {}.daemon.value().keeper.restartHung);

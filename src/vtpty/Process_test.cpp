@@ -391,6 +391,21 @@ TEST_CASE("Process.parkedUntilReleased", "[process][placement]")
     (void) hangUp(process);
 }
 
+TEST_CASE("Process.startedAgainSpawnsNoSecondChild", "[process][placement]")
+{
+    // A second start() of a started process succeeds, and the one child runs on (@see Pty::start()).
+    auto placement = std::make_shared<RecordingPlacement>();
+    auto process = shellRunning({ "-c", "printf ready; exec sleep 30" }, placement);
+    auto const dropOnExit = DropOnExit { *placement };
+    REQUIRE(process.start().has_value());
+    REQUIRE(process.start().has_value());
+    REQUIRE(placement->pids().size() == 1);
+
+    placement->release(placement->pids().front());
+    CHECK(printed(process, "ready"));
+    (void) hangUp(process);
+}
+
 TEST_CASE("Process.releasedWhenThePlacementDropsIt", "[process][placement]")
 {
     auto placement = std::make_shared<RecordingPlacement>();

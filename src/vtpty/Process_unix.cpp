@@ -110,13 +110,14 @@ struct Process::Private
     shared_ptr<ProcessPlacement> placement {};
     HangupGrace hangupGrace;
 
-    /// Whether this process spawned the child itself.
+    /// Where the child comes from, and so whether start() has anything left to do.
     enum class Origin : uint8_t
     {
-        Spawned = 0, ///< By start().
-        Adopted,     ///< Left behind by a previous image; running already.
+        Unstarted = 0, ///< None yet: start() spawns it.
+        Spawned,       ///< By start(), which a second call does not repeat.
+        Adopted,       ///< Left behind by a previous image; running already.
     };
-    Origin origin = Origin::Spawned;
+    Origin origin = Origin::Unstarted;
 
     // The child's id, or NoChild: before start() spawned one, when the spawn failed, and once the child has
     // been reaped. Never 0, which waitpid() and kill() read as the caller's whole process group, nor any
@@ -345,8 +346,9 @@ std::expected<PreparedSpawn, StartFailure> prepareTrampolineSpawn(Pty& startedPt
 
 StartResult Process::start()
 {
-    if (_d->origin == Private::Origin::Adopted)
-        return {}; // Running already, on a PTY that is open.
+    // Running already, on a PTY that is open: adopted, or spawned by an earlier call (@see Pty::start()).
+    if (_d->origin != Private::Origin::Unstarted)
+        return {};
 
     if (auto started = _d->pty->start(); !started)
         return started;
@@ -380,6 +382,7 @@ StartResult Process::start()
     // Known before the master can read end-of-file: until closeSpawnDescriptors(), this process holds the
     // slave open, however soon the released program ends.
     core::locked(_d->exitStatusMutex, [&] { _d->pid = *spawned; });
+    _d->origin = Private::Origin::Spawned;
     core::locked(_d->settleSignalMutex, [&] { _d->settleSignal = std::move(prepared->settle); });
     _d->placement->placeThenRelease(
         ParkedChild { *spawned, openPidFd(*spawned), std::move(prepared->gate), ProcessRole::Session });

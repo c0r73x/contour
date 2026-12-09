@@ -380,9 +380,11 @@ struct HostHarness
 {
     /// @param sizePolicy How the host resolves one client area from several reports.
     /// @param hostIdentity The machine the host says it runs on.
+    /// @param shellPrestart Whether the host keeps a shell started for the next new workspace.
     explicit HostHarness(vthost::ClientSizePolicy sizePolicy = vthost::ClientSizePolicy::Latest,
-                         vtbackend::HostIdentity hostIdentity = {}):
-        policy { sizePolicy }, identity { std::move(hostIdentity) }
+                         vtbackend::HostIdentity hostIdentity = {},
+                         vthost::ShellPrestart shellPrestart = vthost::ShellPrestart::Off):
+        policy { sizePolicy }, identity { std::move(hostIdentity) }, prestart { shellPrestart }
     {
         host.subscribe(&recorder);
     }
@@ -394,6 +396,7 @@ struct HostHarness
     StubClient otherClient;           ///< For the multi-client policy cases.
     vthost::ClientSizePolicy policy;  // set by the constructor, before `host` reads it
     vtbackend::HostIdentity identity; // set by the constructor, before `host` reads it
+    vthost::ShellPrestart prestart;   // set by the constructor, before `host` reads it
     /// The override every spawn was given, in spawn order (an absent one as an empty shell).
     std::vector<vtpty::Process::ExecInfo> seen;
     SessionHost host {
@@ -408,9 +411,19 @@ struct HostHarness
                                     .sizePolicy = policy,
                                     .startupLayout = vtworkspace::Layout {},
                                     .identity = identity,
-                                    .uuids = std::make_shared<vtcontrol::testing::SequentialUuidSource>() }
+                                    .uuids = std::make_shared<vtcontrol::testing::SequentialUuidSource>(),
+                                    .prestart = prestart }
     };
+
+    /// Turns the loop once, running what the host posted to it: a prestart among them.
+    void turn() { std::ignore = loop.runOnce(std::chrono::milliseconds { 0 }); }
 };
+
+/// @return A harness whose host keeps a shell started for the next new workspace.
+[[nodiscard]] HostHarness prestartingHarness()
+{
+    return HostHarness { vthost::ClientSizePolicy::Latest, {}, vthost::ShellPrestart::NextWorkspace };
+}
 
 /// @param count Which identifier of a `SequentialUuidSource` (1-based).
 /// @return That identifier.
@@ -4144,6 +4157,113 @@ TEST_CASE("a new workspace gets its own id, and its first pane lives in it", "[v
     auto const* tab = workspace->activeTab();
     REQUIRE(tab != nullptr);
     CHECK(h.host.objects().uuidOf(tab->id()) == seq(3));
+}
+
+TEST_CASE("a prestarted shell is told the ids of the workspace it waits for", "[vthost][host][prestart]")
+{
+    auto h = prestartingHarness();
+    // Nothing is spawned while the host is built: the spare waits for the loop's first turn.
+    CHECK(h.seen.empty());
+    h.turn();
+    REQUIRE(h.seen.size() == 1);
+    // The workspace is minted at construction; then the spare's pane, tab and workspace, as any new
+    // workspace's are.
+    CHECK(h.seen.back().env.at("CONTOUR_PANE") == ref(vtcontrol::ObjectKind::Pane, 2));
+    CHECK(h.seen.back().env.at("CONTOUR_TAB") == ref(vtcontrol::ObjectKind::Tab, 3));
+    CHECK(h.seen.back().env.at("CONTOUR_WORKSPACE") == ref(vtcontrol::ObjectKind::Workspace, 4));
+    CHECK(h.seen.back().program.empty());
+    // One spare at a time.
+    h.turn();
+    CHECK(h.seen.size() == 1);
+}
+
+TEST_CASE("a new workspace takes the prestarted shell, and another is started", "[vthost][host][prestart]")
+{
+    auto h = prestartingHarness();
+    h.turn();
+    REQUIRE(h.seen.size() == 1);
+
+    auto* workspace = h.host.createWorkspace();
+    REQUIRE(workspace != nullptr);
+    // No shell was spawned for it: it runs the spare, under the very ids the spare was told.
+    CHECK(h.seen.size() == 1);
+    CHECK(h.host.objects().uuidOf(workspace->id()) == seq(4));
+    auto const* tab = workspace->activeTab();
+    REQUIRE(tab != nullptr);
+    CHECK(h.host.objects().uuidOf(tab->id()) == seq(3));
+    CHECK(h.host.objects().uuidOf(tab->rootPane()->session()) == seq(2));
+
+    h.turn();
+    REQUIRE(h.seen.size() == 2);
+    CHECK(h.seen.back().env.at("CONTOUR_WORKSPACE") == ref(vtcontrol::ObjectKind::Workspace, 7));
+}
+
+TEST_CASE("a workspace that asks for a directory leaves the prestarted shell waiting",
+          "[vthost][host][prestart]")
+{
+    auto h = prestartingHarness();
+    h.turn();
+    REQUIRE(h.seen.size() == 1);
+
+    auto request = vthost::SessionSpawnRequest {};
+    request.commandOverride =
+        vtpty::Process::ExecInfo { .workingDirectory = std::filesystem::temp_directory_path() };
+    auto* first = h.host.createWorkspace(request);
+    REQUIRE(first != nullptr);
+    // A shell of its own, under ids of its own: the spare was told others.
+    REQUIRE(h.seen.size() == 2);
+    CHECK(h.seen.back().workingDirectory == std::filesystem::temp_directory_path());
+    CHECK(h.seen.back().env.at("CONTOUR_WORKSPACE") == ref(vtcontrol::ObjectKind::Workspace, 7));
+    h.turn();
+    CHECK(h.seen.size() == 2);
+
+    // The spare is still there for the next workspace that asks for nothing.
+    auto* second = h.host.createWorkspace();
+    REQUIRE(second != nullptr);
+    CHECK(h.seen.size() == 2);
+    CHECK(h.host.objects().uuidOf(second->id()) == seq(4));
+}
+
+TEST_CASE("a new tab leaves the prestarted shell to the next workspace", "[vthost][host][prestart]")
+{
+    auto h = prestartingHarness();
+    h.turn();
+    REQUIRE(h.seen.size() == 1);
+
+    // A tab lands in a workspace the spare was not told: it spawns its own, and the spare waits on.
+    REQUIRE(h.host.createTab() != nullptr);
+    REQUIRE(h.seen.size() == 2);
+    CHECK(h.seen.back().env.at("CONTOUR_WORKSPACE") == ref(vtcontrol::ObjectKind::Workspace, 1));
+    h.turn();
+    CHECK(h.seen.size() == 2);
+
+    auto* workspace = h.host.createWorkspace();
+    REQUIRE(workspace != nullptr);
+    CHECK(h.seen.size() == 2);
+    CHECK(h.host.objects().uuidOf(workspace->id()) == seq(4));
+}
+
+TEST_CASE("without prestarting, no shell is spawned ahead of its pane", "[vthost][host][prestart]")
+{
+    auto h = HostHarness {};
+    h.turn();
+    CHECK(h.seen.empty());
+}
+
+TEST_CASE("a live upgrade lets the prestarted shell go until it is rolled back", "[vthost][host][prestart]")
+{
+    auto h = prestartingHarness();
+    h.turn();
+    REQUIRE(h.seen.size() == 1);
+
+    REQUIRE(h.host.stopAllPumps().has_value());
+    h.turn();
+    CHECK(h.seen.size() == 1);
+
+    // Rolled back: the spare it let go is replaced.
+    h.host.resumeAll();
+    h.turn();
+    CHECK(h.seen.size() == 2);
 }
 
 TEST_CASE("startup layout panes share their tab's and workspace's ids", "[vthost][host][ids]")

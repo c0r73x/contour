@@ -918,6 +918,7 @@ struct Writer
                       *v.defaultCellPixelSize.width,
                       *v.defaultCellPixelSize.height,
                       historyLimit,
+                      v.prestartShell,
                       v.detachOnClose,
                       v.reattachHidden,
                       v.restore.enabled,

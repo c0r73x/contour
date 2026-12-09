@@ -893,6 +893,10 @@ struct DaemonSettings
     /// The scrollback the daemon keeps per session; unset means the hosting profile's `history.limit`.
     std::optional<vtbackend::MaxHistoryLineCount> historyLimit {};
 
+    /// `prestart_shell`: whether the daemon keeps a shell started for the next new window. A Config boundary
+    /// bool (AGENT.md exception); `contour daemon` converts it to vthost::ShellPrestart.
+    bool prestartShell = false;
+
     /// `detach_on_close`: whether closing a window detaches its workspace (it keeps running, hidden, for a
     /// later window), else ends it like closing its last tab would.
     bool detachOnClose = true;
