@@ -3,6 +3,7 @@
 
 #include <vtbackend/screen/WorkspaceName.hpp>
 
+#include <vtpty/ChildProcess.hpp>
 #include <vtpty/Process.hpp>
 
 #include <core/Assert.hpp>
@@ -565,6 +566,7 @@ SessionHost::SessionHost(core::net::EventLoop& loop,
     _pumping(config.pumping),
     _inputWatermarks(config.inputWatermarks),
     _sizePolicy(config.sizePolicy),
+    _prestart(config.prestart),
     _fileSystem(config.fileSystem.get()),
     _git(config.git, config.fileSystem.get()),
     _kittyMedia(std::move(config.kittyMedia)),
@@ -610,6 +612,7 @@ SessionHost::SessionHost(core::net::EventLoop& loop,
     if (config.handover)
     {
         _handoverOutcome = restoreHandover(*std::move(config.handover));
+        schedulePrestart();
         return;
     }
     // The first workspace is named before anything is spawned into it: its UUID is part of every pane's
@@ -629,10 +632,14 @@ SessionHost::SessionHost(core::net::EventLoop& loop,
     }
     else
         realizeStartupLayout(_workspace, config.startupLayout);
+    // After the sessions the configuration asked for: the spare is for the workspace a window makes next.
+    schedulePrestart();
 }
 
 SessionHost::~SessionHost()
 {
+    // Hung up first: no session of the host's waits on it.
+    _spare.reset();
     // No frame timer may tick a terminal the teardown below destroys, nor fire in the drain it turns.
     _animationTicks.clear();
     // Nor may a git lookup tell the host the drain below turns.
@@ -695,6 +702,19 @@ std::unique_ptr<vtpty::Pty> SessionHost::makePty(ResolvedSpawn const& spawn) con
     return _ptyFactory(_pageSize, spawn.commandOverride);
 }
 
+SessionSpawnRequest SessionHost::placedRequest(SessionSpawnRequest request, SpawnIds const& ids) const
+{
+    // Every shell is told where it lives, so the override is always engaged; an empty program or working
+    // directory in it still means "the configured one". The ids win over anything the request's own
+    // environment says.
+    if (!request.commandOverride)
+        request.commandOverride.emplace();
+    for (auto const& [name, value]: paneEnvironment(ids.workspace, ids.tab, ids.pane))
+        request.commandOverride->env.insert_or_assign(name, value);
+    settleStartDirectory(request);
+    return request;
+}
+
 Uuid SessionHost::paneUuidFor(SessionSpawnRequest const& request)
 {
     return request.presetIds ? request.presetIds->pane : _objects.mint();
@@ -739,21 +759,13 @@ void SessionHost::settleStartDirectory(SessionSpawnRequest& request) const
 std::optional<SessionId> SessionHost::seedSession(SessionSpawnRequest const& incoming, SpawnIds const& ids)
 {
     auto const id = SessionId { _nextSessionId++ };
-
-    // Every shell is told where it lives, so the override is always engaged; an empty program or working
-    // directory in it still means "the configured one". The ids win over anything the request's own
-    // environment says.
-    auto request = incoming;
-    if (!request.commandOverride)
-        request.commandOverride.emplace();
-    for (auto const& [name, value]: paneEnvironment(ids.workspace, ids.tab, ids.pane))
-        request.commandOverride->env.insert_or_assign(name, value);
-    settleStartDirectory(request);
-
+    auto request = placedRequest(incoming, ids);
     auto spawn = resolveSpawn(request, id);
     auto& requestedSettings = spawn.settings;
     auto& profileName = spawn.profileName;
-    auto pty = makePty(spawn);
+    auto pty = takeSpareShell(ids, spawn);
+    if (!pty)
+        pty = makePty(spawn);
     if (!pty)
     {
         // Until this line existed, a shell that could not be spawned produced NOTHING: the
@@ -1358,23 +1370,24 @@ std::string SessionHost::defaultWorkspaceName(SessionSpawnRequest const& request
 
 vtworkspace::Workspace* SessionHost::createWorkspace(SessionSpawnRequest const& request)
 {
-    auto const pane = paneUuidFor(request);
-    auto const tabUuid = tabUuidFor(request);
-    auto const newWorkspace =
-        request.presetIds && request.presetIds->workspace ? *request.presetIds->workspace : _objects.mint();
-    auto const seeded =
-        seedSession(request, SpawnIds { .workspace = newWorkspace, .tab = tabUuid, .pane = pane });
+    // The spare shell, when it runs what this workspace asks for, was told the ids it is made with, and
+    // seedSession() takes it; the next workspace then gets a spare of its own.
+    auto const ids = workspaceIdsFor(request);
+    auto const seeded = seedSession(request, ids);
+    if (!_spare)
+        schedulePrestart();
     if (!seeded)
         return nullptr;
 
-    auto* workspace = &createEmptyWorkspace(newWorkspace);
+    auto* workspace = &createEmptyWorkspace(ids.workspace);
     // A restored or handed-over workspace keeps the name it had; any other is named once, after where its
     // first shell starts, and stays so after a cd.
     if (request.presetIds)
-        _objects.setName(ObjectRef { ObjectKind::Workspace, newWorkspace }, request.presetIds->workspaceName);
+        _objects.setName(ObjectRef { ObjectKind::Workspace, ids.workspace },
+                         request.presetIds->workspaceName);
     else if (auto name = defaultWorkspaceName(request, *seeded); !name.empty())
-        _objects.setName(ObjectRef { ObjectKind::Workspace, newWorkspace }, std::move(name));
-    _stagedTab = StagedTab { .uuid = tabUuid,
+        _objects.setName(ObjectRef { ObjectKind::Workspace, ids.workspace }, std::move(name));
+    _stagedTab = StagedTab { .uuid = ids.tab,
                              .name = request.presetIds ? request.presetIds->tabName : std::string {} };
     auto* tab = _model.createTab(workspace->id());
     _stagedTab.reset();
@@ -1664,6 +1677,9 @@ SizeChange SessionHost::resolveAuthoritativeArea()
                  nameOf(_sizePolicy),
                  _clientAreas.size());
     _pageSize = *resolved;
+    // The spare shell follows, so that the window taking it finds a prompt drawn at its own size.
+    if (_spare)
+        _spare->pty->resizeScreen(_pageSize);
     return SizeChange::Applied;
 }
 
@@ -2448,6 +2464,9 @@ std::expected<void, HostQuiesceError> SessionHost::stopAllPumps()
                 break;
         }
     }
+    // A live upgrade carries sessions only: the spare shell is hung up, and none is started until it is over.
+    _spareHold = SpareHold::HandingOver;
+    _spare.reset();
     return {};
 }
 
@@ -2472,6 +2491,96 @@ void SessionHost::resumeAll()
 {
     for (auto const& session: _sessions | std::views::values)
         session->resume();
+    _spareHold = SpareHold::None;
+    if (!_spare)
+        schedulePrestart();
+}
+
+SessionHost::SpawnIds SessionHost::freshIdsFor(SessionSpawnRequest const& request)
+{
+    // Minted pane, tab, then workspace.
+    auto const pane = paneUuidFor(request);
+    auto const tab = tabUuidFor(request);
+    auto const workspace =
+        request.presetIds && request.presetIds->workspace ? *request.presetIds->workspace : _objects.mint();
+    return SpawnIds { .workspace = workspace, .tab = tab, .pane = pane };
+}
+
+SessionHost::SpawnIds SessionHost::workspaceIdsFor(SessionSpawnRequest const& request)
+{
+    // A restored or handed-over workspace keeps the ids it had, which no spare was told; a workspace asking
+    // for another shell than the spare's (a profile, a directory, a command) leaves it to the next one.
+    if (_spare && !request.presetIds
+        && _spare->runs(resolveSpawn(placedRequest(request, _spare->ids), SessionId { _nextSessionId })))
+        return _spare->ids;
+    return freshIdsFor(request);
+}
+
+bool SessionHost::SpareShell::runs(ResolvedSpawn const& spawn) const
+{
+    return shell == spawn.commandOverride && sandbox == spawn.sandbox;
+}
+
+std::unique_ptr<vtpty::Pty> SessionHost::takeSpareShell(SpawnIds const& ids, ResolvedSpawn const& spawn)
+{
+    if (!_spare || _spare->ids != ids)
+        return nullptr;
+    auto pty = std::move(_spare->pty);
+    auto const matches = _spare->runs(spawn);
+    _spare.reset();
+    if (!matches)
+    {
+        sessionLog()("the prestarted shell is not the one asked for; spawning a fresh one");
+        return nullptr;
+    }
+    auto const* const child = dynamic_cast<vtpty::ChildProcess const*>(pty.get());
+    if (child != nullptr && child->checkStatus())
+    {
+        sessionLog()("the prestarted shell has ended; spawning a fresh one");
+        return nullptr;
+    }
+    sessionLog()("taking the prestarted shell");
+    return pty;
+}
+
+void SessionHost::prestartShell()
+{
+    if (_spareHold != SpareHold::None || _spare)
+        return;
+    // Exactly what createWorkspace() spawns for a request that names nothing, under the ids it will make the
+    // workspace with: the shell's environment carries them.
+    auto const ids = freshIdsFor(SessionSpawnRequest {});
+    auto spawn = resolveSpawn(placedRequest(SessionSpawnRequest {}, ids), SessionId { _nextSessionId });
+    auto pty = makePty(spawn);
+    if (!pty)
+    {
+        errorLog()("the shell to prestart could not be made; the next workspace spawns its own");
+        return;
+    }
+    auto const started = pty->start();
+    if (!started)
+    {
+        errorLog()("the shell to prestart did not start: {}", started.error());
+        return;
+    }
+    if (!started->diagnostic.empty())
+        sessionLog()("prestarted shell: {}", started->diagnostic);
+    sessionLog()("prestarted a shell for the next workspace at {}x{}",
+                 unbox(_pageSize.columns),
+                 unbox(_pageSize.lines));
+    _spare = SpareShell {
+        .ids = ids, .shell = std::move(spawn.commandOverride), .sandbox = spawn.sandbox, .pty = std::move(pty)
+    };
+}
+
+void SessionHost::schedulePrestart()
+{
+    if (_prestart == ShellPrestart::Off)
+        return;
+    _loop.post([gate = _gate] {
+        if (gate->host != nullptr)
+            gate->host->prestartShell();
+    });
 }
 
 void SessionHost::handleSessionExit(SessionId session)

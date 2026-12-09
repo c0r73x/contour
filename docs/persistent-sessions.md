@@ -179,12 +179,27 @@ daemon:
   size_policy: latest # whose size wins when clients disagree: latest, smallest or largest
   default_cell_pixel_size: { width: 10, height: 20 } # cell size images use until a client reports one
   history_limit: 1000 # scrollback lines per session, -1 for unlimited; unset follows the profile
+  prestart_shell: false # keep a shell started for the next new window
 ```
 
 ```sh
 contour --daemon-mode in_process   # this launch only: keep the sessions in this window
 contour --daemon-mode required     # this launch only: fail rather than fall back
 ```
+
+### A shell ready before the window
+
+With `daemon.prestart_shell: true` the daemon keeps one shell started ahead of the next new window, so that
+window shows a prompt at once instead of waiting for the shell to read its startup files. A daemon started at
+login (see [Starting the daemon at login](#starting-the-daemon-at-login)) has the first one ready before you
+open any window; each window that takes it has the daemon start the next.
+
+Only a new workspace that asks for exactly the spare's shell takes it: the default profile's shell, in its
+default directory, running no command of its own. A window that names another profile, a directory or a
+command gets a fresh shell, and the spare waits for the next one. New tabs and splits spawn their own shell as
+before. The spare is told the workspace, tab and pane it will be (`CONTOUR_WORKSPACE`, `CONTOUR_TAB`,
+`CONTOUR_PANE`) when it starts. The setting is read when the daemon starts; a live upgrade lets the spare go
+and the upgraded daemon starts a new one.
 
 ### What a launch opens
 

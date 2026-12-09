@@ -122,7 +122,7 @@ class Pty
 
     virtual ~Pty() = default;
 
-    /// Starts the PTY instance.
+    /// Starts the PTY instance. A second call on a started (or adopted) PTY does nothing and succeeds.
     ///
     /// @return a possibly-empty diagnostic on success, or why the start failed.
     [[nodiscard]] virtual StartResult start() = 0;

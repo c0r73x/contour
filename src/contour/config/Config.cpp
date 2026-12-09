@@ -3356,6 +3356,8 @@ void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& 
         where.historyLimit = value;
     }
 
+    loadGuarded(child, "prestart_shell", where.prestartShell);
+
     loadFromEntry(child, "restore", where.restore);
 
     if (auto const keeper = child["keeper"]; keeper && keeper.IsMap())

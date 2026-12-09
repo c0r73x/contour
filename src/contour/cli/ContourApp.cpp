@@ -1661,6 +1661,8 @@ int ContourApp::serveDaemon(DaemonVerbOptions const& options,
         return refuse(refused.error());
 
     config.defaultCellPixelSize = daemonSettings.defaultCellPixelSize;
+    config.prestart =
+        daemonSettings.prestartShell ? vthost::ShellPrestart::NextWorkspace : vthost::ShellPrestart::Off;
 
     // A handed-over daemon serves no TCP at all rather than one it cannot authenticate as asked.
     if (auto nativeTcp = nativeTcpOption(options, daemonName))

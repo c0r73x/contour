@@ -75,6 +75,7 @@
 #include <vthost/SessionSettings.hpp>
 #include <vthost/SessionSnapshot.hpp>
 #include <vthost/SessionSnapshotStore.hpp>
+#include <vthost/ShellPrestart.hpp>
 #include <vthost/ViewRouting.hpp>
 #include <vthost/WorkspaceGit.hpp>
 #include <vthost/WorkspaceVisibility.hpp>
@@ -1160,6 +1161,9 @@ struct SessionHostConfig
     /// attach does not take it (@see SessionHost::shownForAttach). The default is proto::ReconnectGrace: the
     /// longest wait between two reconnect attempts of a client plus the time one may take to attach.
     std::chrono::milliseconds reconnectGrace = proto::ReconnectGrace;
+    /// Whether a shell is kept started for the next new workspace (`daemon.prestart_shell`), so that its
+    /// window need not wait for one to start. Off spawns every shell as its pane is made.
+    ShellPrestart prestart = ShellPrestart::Off;
 };
 
 /// One session of a quiesced host.
@@ -1919,6 +1923,9 @@ class SessionHost final: public vtworkspace::ModelEvents
         vtcontrol::Uuid workspace {}; ///< The workspace the pane lands in.
         vtcontrol::Uuid tab {};       ///< The tab the pane lands in.
         vtcontrol::Uuid pane {};      ///< The pane itself, bound to the session once it is spawned.
+
+        /// @return Whether both name the same pane, tab and workspace.
+        [[nodiscard]] bool operator==(SpawnIds const&) const = default;
     };
 
     /// A tab UUID waiting for the model's `tabAdded`, which binds it before observers hear of the tab.
@@ -2026,6 +2033,59 @@ class SessionHost final: public vtworkspace::ModelEvents
     /// @return Its PTY, through the profile PTY factory when a profile was resolved and one is set; null when
     ///         the factory failed.
     [[nodiscard]] std::unique_ptr<vtpty::Pty> makePty(ResolvedSpawn const& spawn) const;
+
+    /// @param request What a spawn asked for.
+    /// @param ids The UUIDs it carries.
+    /// @return @p request as the shell is spawned for it: told @p ids in its environment, its start directory
+    ///         settled (settleStartDirectory()).
+    [[nodiscard]] SessionSpawnRequest placedRequest(SessionSpawnRequest request, SpawnIds const& ids) const;
+
+    /// A shell started ahead of the next new workspace (@see SessionHostConfig::prestart).
+    struct SpareShell
+    {
+        SpawnIds ids; ///< What it was told it lives in: the ids that workspace is made with.
+        std::optional<vtpty::Process::ExecInfo> shell; ///< What it runs (ResolvedSpawn::commandOverride).
+        std::optional<SandboxEscape> sandbox;          ///< Under which policy (ResolvedSpawn::sandbox).
+        std::unique_ptr<vtpty::Pty> pty;               ///< Its device, started.
+
+        /// @param spawn What a spawn runs with.
+        /// @return Whether this shell is what it runs: the same shell under the same sandbox policy.
+        [[nodiscard]] bool runs(ResolvedSpawn const& spawn) const;
+    };
+
+    /// @param request What a new workspace is made for.
+    /// @return Fresh UUIDs for it, minted pane, tab, then workspace; those @p request restores where it does.
+    [[nodiscard]] SpawnIds freshIdsFor(SessionSpawnRequest const& request);
+
+    /// @param request What a new workspace is made for.
+    /// @return The UUIDs it is made with: the spare shell's when that runs what @p request asks for, and
+    ///         @p request restores none of its own; else freshIdsFor()'s.
+    [[nodiscard]] SpawnIds workspaceIdsFor(SessionSpawnRequest const& request);
+
+    /// Hands over the spare shell when it is what this spawn asks for: made for exactly @p ids, running
+    /// exactly @p spawn's shell, and not ended since. A spare made for @p ids that does not match is dropped,
+    /// as its ids are now another shell's; one made for other ids waits on.
+    /// @param ids The UUIDs the spawn carries.
+    /// @param spawn What it runs.
+    /// @return The spare's device, at the current page size (resolveAuthoritativeArea() keeps it there); null
+    ///         for none, for which the spawn makes its own.
+    [[nodiscard]] std::unique_ptr<vtpty::Pty> takeSpareShell(SpawnIds const& ids, ResolvedSpawn const& spawn);
+
+    /// Starts the spare shell, unless one waits already or a live upgrade is on its way (@see _spareHold). A
+    /// spawn that fails is logged and leaves none: the next workspace spawns its own. Loop thread.
+    void prestartShell();
+
+    /// Has prestartShell() run on the loop's next turn, so that the spawn delays no reply in flight; nothing
+    /// while prestarting is off.
+    void schedulePrestart();
+
+    /// Whether the spare shell may be started: not while a live upgrade is stopping the host, which would
+    /// carry no such shell.
+    enum class SpareHold : uint8_t
+    {
+        None = 0,    ///< It may.
+        HandingOver, ///< Every pump stopped for a live upgrade (stopAllPumps()), until resumeAll().
+    };
 
     /// Settles the directory @p request's shell starts in, for every way a spawn names one: the directory
     /// of @ref SessionSpawnRequest::directoryFrom when the request names none, then a check that the
@@ -2374,6 +2434,9 @@ class SessionHost final: public vtworkspace::ModelEvents
     SessionPumping _pumping;          ///< Whether new sessions start their PTY pump thread.
     InputWatermarks _inputWatermarks; ///< @see SessionHostConfig::inputWatermarks
     ClientSizePolicy _sizePolicy;
+    ShellPrestart _prestart;                ///< @see SessionHostConfig::prestart
+    SpareHold _spareHold = SpareHold::None; ///< @see SpareHold
+    std::optional<SpareShell> _spare;       ///< The shell waiting for the next new workspace; none for none.
     /// Where every session this host spawns looks up the paths printed on its screen.
     core::platform::FileSystem const& _fileSystem;
     /// Where every session's `{Git}` looks up its branch. Declared before _sessions, so that its probe thread

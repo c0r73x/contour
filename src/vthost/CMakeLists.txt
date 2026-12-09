@@ -145,6 +145,7 @@ add_library(vthost STATIC
     WorkspacePersistence.cpp
     WorkspacePersistence.hpp
     WorkspacePersistenceConfig.hpp
+    ShellPrestart.hpp
     ShutdownFunnel.cpp
     ShutdownFunnel.hpp
     ShutdownSignals.cpp

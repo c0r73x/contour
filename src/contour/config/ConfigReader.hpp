@@ -918,6 +918,7 @@ struct Writer
                       *v.defaultCellPixelSize.width,
                       *v.defaultCellPixelSize.height,
                       historyLimit,
+                      v.prestartShell,
                       v.restore.scrollback,
                       v.restore.scrollbackLines,
                       rerunPrograms,
