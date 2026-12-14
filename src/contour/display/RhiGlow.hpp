@@ -27,14 +27,6 @@ namespace contour::display
 class RhiGlow
 {
   public:
-    /// One glyph draw of the frame, as the text pass recorded it.
-    struct GlyphDraw
-    {
-        quint32 firstVertex = 0;            ///< First vertex in the frame's text vertex buffer.
-        quint32 vertexCount = 0;            ///< Number of vertices.
-        std::optional<ScissorRect> scissor; ///< The draw's item-relative inner scissor, if any.
-    };
-
     /// What the offscreen passes need from the frame the renderer just staged.
     struct Frame
     {
@@ -48,15 +40,18 @@ class RhiGlow
         QRhiTexture* atlas = nullptr;                      ///< The glyph atlas.
         QRhiSampler* atlasSampler = nullptr;               ///< The atlas's sampler.
         QRhiVertexInputLayout const* textLayout = nullptr; ///< The text pass's vertex input layout.
-        std::span<GlyphDraw const> glyphs;                 ///< The frame's glyph draws, in order.
+        std::span<glow::GlyphDraw const> glyphs;           ///< The frame's glyph draws, in order.
     };
 
     /// @param settings The profile's glow settings.
-    explicit RhiGlow(glow::Settings settings) noexcept: _settings { settings } {}
+    explicit RhiGlow(config::GlowConfig settings) noexcept: _settings { settings } {}
 
     /// Live reconfiguration from a config reload.
     /// @param settings The new settings.
-    void setSettings(glow::Settings settings) noexcept { _settings = settings; }
+    void setSettings(config::GlowConfig settings) noexcept { _settings = settings; }
+
+    /// @return True if the glow is switched on at all, before the palette is consulted.
+    [[nodiscard]] bool isEnabled() const noexcept { return _settings.enabled; }
 
     /// Live reconfiguration of what the glow is measured against: the palette changes with the theme and
     /// with OSC 10/11, the cell height with the font size.
@@ -104,14 +99,13 @@ class RhiGlow
     void recordBlurPass(QRhiCommandBuffer* cb, int pass, QRhiResourceUpdateBatch* updates);
     void uploadBlurUniforms(QRhiResourceUpdateBatch* updates);
 
-    glow::Settings _settings;
+    config::GlowConfig _settings;
     glow::Rgb _foreground { .r = 0.8f, .g = 0.8f, .b = 0.8f };
     glow::Rgb _background {};
     float _cellHeight = 16.0f;
 
     QRhi* _rhi = nullptr;           ///< The QRhi every resource below belongs to.
     QSize _targetSize;              ///< The glow targets' size in texels.
-    QSize _itemPixelSize;           ///< The item size the targets were sized for.
     std::array<Target, 2> _targets; ///< [0] bright and final glow, [1] the horizontal blur.
     QRhiResourcePtr<QRhiRenderPassDescriptor> _targetRpDesc; ///< Shared by both targets (same format).
     QRhiResourcePtr<QRhiSampler> _linearSampler; ///< Bilinear, clamped: the blur's linear-sampling taps.

@@ -1171,6 +1171,29 @@ TEST_CASE("TerminalSession: a config reload hands the display the reloaded box-d
     session->detachDisplay(surface);
 }
 
+TEST_CASE("TerminalSession: a config reload hands the display the reloaded glow",
+          "[contour][session][view][glow]")
+{
+    // The renderer reads the glow from the display, so a reload must deliver the new setting, or a config
+    // edit leaves the old glow running.
+    TestApp testApp;
+    auto session = makeDisplaylessSession(testApp.app());
+    auto surface = contour::test::FakeDisplaySurface {};
+    surface.attachedSession = session.get();
+    session->attachDisplay(surface);
+
+    auto reloaded = testApp.app().config();
+    auto& glow = reloaded.profile(reloaded.defaultProfileName.value())->glow.value();
+    glow.enabled = true;
+    glow.intensity = 0.25f;
+    session->applyReloadedConfig(reloaded, reloaded.defaultProfileName.value());
+
+    REQUIRE_FALSE(surface.glowsSet.empty());
+    CHECK(surface.glowsSet.back() == glow);
+
+    session->detachDisplay(surface);
+}
+
 TEST_CASE("TerminalSession: a profile switch re-applies sticky_header to the terminal",
           "[contour][session][stickyheader]")
 {

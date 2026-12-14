@@ -245,7 +245,7 @@ TEST_CASE("RHI readback: a captured screenshot is delivered top-left origin, not
 
     auto const captureSize = ImageSize { Width(W), Height(H) };
     auto renderer = contour::display::RhiRenderer(
-        captureSize, ImageSize { Width(4), Height(4) }, contour::display::glow::Settings {});
+        captureSize, ImageSize { Width(4), Height(4) }, contour::config::GlowConfig {});
     renderer.initialize();
     renderer.createPipelines(rhi, frameTarget.rpDesc.get());
     if (!renderer.pipelinesReady())
@@ -337,7 +337,7 @@ std::vector<uint8_t> renderTileScaled(QRhi* rhi,
 
     auto renderer = RhiRenderer(ImageSize { Width(targetWidth), Height(targetHeight) },
                                 ImageSize { Width(TileExtent), Height(TileExtent) },
-                                contour::display::glow::Settings {});
+                                contour::config::GlowConfig {});
     renderer.initialize();
     renderer.createPipelines(rhi, target.rpDesc.get());
     if (!renderer.pipelinesReady())

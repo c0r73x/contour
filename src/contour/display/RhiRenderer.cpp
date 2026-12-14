@@ -117,6 +117,18 @@ namespace
         };
         return table;
     }
+    /// @return A single interleaved binding of @p stride bytes carrying @p attributes.
+    /// @param stride     The vertex stride in bytes.
+    /// @param attributes The vertex-input attributes.
+    [[nodiscard]] QRhiVertexInputLayout vertexInputLayout(
+        quint32 stride, std::span<QRhiVertexInputAttribute const> attributes)
+    {
+        auto layout = QRhiVertexInputLayout {};
+        layout.setBindings({ QRhiVertexInputBinding(stride) });
+        layout.setAttributes(attributes.begin(), attributes.end());
+        return layout;
+    }
+
     // The PassDescriptor struct itself is declared as a private member of RhiRenderer (RhiRenderer.h). The
     // concrete two-row pass table lives in RhiRenderer::passDescriptor() (defined below), so both
     // createPipelines() (swapchain) and createScreenshotPipeline() (offscreen) interpret the same data.
@@ -149,7 +161,7 @@ namespace
 
 RhiRenderer::RhiRenderer(vtbackend::ImageSize targetSurfaceSize,
                          [[maybe_unused]] vtbackend::ImageSize textureTileSize,
-                         glow::Settings glowSettings):
+                         config::GlowConfig glowSettings):
     _startTime { chrono::steady_clock::now().time_since_epoch() },
     _glow { std::make_unique<RhiGlow>(glowSettings) }
 {
@@ -436,10 +448,7 @@ void RhiRenderer::createPipeline(QRhi* rhi,
     });
 
     // Vertex input: a single interleaved binding at the pass's stride, with the pass's attribute list.
-    QRhiVertexInputLayout inputLayout;
-    inputLayout.setBindings({ QRhiVertexInputBinding(desc.vertexStride) });
-    inputLayout.setAttributes(desc.attributes.begin(), desc.attributes.end());
-    pipeline->setVertexInputLayout(inputLayout);
+    pipeline->setVertexInputLayout(vertexInputLayout(desc.vertexStride, desc.attributes));
 
     pipeline->setShaderResourceBindings(out.srb.get());
     pipeline->setRenderPassDescriptor(rpDesc);
@@ -1239,8 +1248,7 @@ void RhiRenderer::applyScissor(QRhiGraphicsPipeline* pipeline,
     }
     // }}}
 
-    _commandBuffer->setScissor(
-        QRhiScissor(clip.x, clip.y, std::max(0, clip.width), std::max(0, clip.height)));
+    _commandBuffer->setScissor(toRhiScissor(clip));
 }
 
 void RhiRenderer::executeConfigureAtlas(atlas::ConfigureAtlas const& param)
@@ -1656,9 +1664,14 @@ void RhiRenderer::inspect(std::ostream& /*output*/) const
 {
 }
 
-void RhiRenderer::setGlow(glow::Settings settings) noexcept
+void RhiRenderer::setGlow(config::GlowConfig settings) noexcept
 {
     _glow->setSettings(settings);
+}
+
+bool RhiRenderer::isGlowEnabled() const noexcept
+{
+    return _glow->isEnabled();
 }
 
 void RhiRenderer::setGlowReference(glow::Rgb foreground, glow::Rgb background, float cellHeight) noexcept
@@ -1674,18 +1687,17 @@ void RhiRenderer::recordGlowPass(QRhi* rhi, QRhiCommandBuffer* cb)
 
     // The bright pass replays the text pass's glyph draws only: images and colour emoji carry their own
     // colours, and the rect pass (backgrounds, cursor, decorations) is not text.
-    auto glyphs = std::vector<RhiGlow::GlyphDraw> {};
+    _glowGlyphs.clear();
     for (auto const& item: _frameDrawItems)
         if (item.pass == FramePass::Text)
-            glyphs.push_back(RhiGlow::GlyphDraw {
+            _glowGlyphs.push_back(glow::GlyphDraw {
                 .firstVertex = item.firstVertex,
                 .vertexCount = item.vertexCount,
                 .scissor = item.scissor,
             });
 
-    auto textLayout = QRhiVertexInputLayout {};
-    textLayout.setBindings({ QRhiVertexInputBinding(TextVertexStride) });
-    textLayout.setAttributes(textVertexAttributes().begin(), textVertexAttributes().end());
+    // The text pipeline's own layout; it depends on no QRhi, so one copy serves every renderer.
+    static auto const textLayout = vertexInputLayout(TextVertexStride, textVertexAttributes());
 
     _glow->record(RhiGlow::Frame {
         .rhi = rhi,
@@ -1698,7 +1710,7 @@ void RhiRenderer::recordGlowPass(QRhi* rhi, QRhiCommandBuffer* cb)
         .atlas = _atlasTexture.get(),
         .atlasSampler = _atlasSampler.get(),
         .textLayout = &textLayout,
-        .glyphs = glyphs,
+        .glyphs = _glowGlyphs,
     });
 }
 

@@ -44,7 +44,7 @@ TEST_CASE("glow: perceived brightness counts chroma", "[glow]")
 
 TEST_CASE("glow: brighter colours glow more", "[glow]")
 {
-    auto const ramp = brightPassRamp(LightGreyText, DarkBackground, Settings {}.threshold);
+    auto const ramp = brightPassRamp(LightGreyText, DarkBackground, contour::config::GlowConfig {}.threshold);
 
     SECTION("the ramp is ordered and sits above the background")
     {
@@ -206,19 +206,19 @@ TEST_CASE("glow: downsampled geometry", "[glow]")
     }
 }
 
-TEST_CASE("glow: settings from the profile", "[glow]")
+TEST_CASE("glow: shown only when enabled, with strength, on a dark scheme", "[glow]")
 {
     auto config = contour::config::GlowConfig {};
-    CHECK(settingsOf(config).intensity == 0.0f); // disabled by default
+    CHECK_FALSE(isShown(config, LightGreyText, DarkBackground)); // disabled by default
 
     config.enabled = true;
-    config.intensity = 0.7f;
-    config.threshold = 2.0f;
-    config.radius = -1.0f;
-    auto const settings = settingsOf(config);
-    CHECK(settings.intensity == Approx(0.7f));
-    CHECK(settings.threshold == 1.0f);
-    CHECK(settings.radius == 0.0f);
+    CHECK(isShown(config, LightGreyText, DarkBackground));
+    CHECK_FALSE(isShown(config, DarkBackground, LightGreyText)); // light scheme
+
+    config.intensity = 0.0f;
+    CHECK_FALSE(isShown(config, LightGreyText, DarkBackground));
+    config.intensity = -1.0f;
+    CHECK_FALSE(isShown(config, LightGreyText, DarkBackground));
 }
 
 TEST_CASE("glow: palette colours scale to unit range", "[glow]")

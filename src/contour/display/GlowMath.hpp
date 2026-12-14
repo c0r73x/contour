@@ -10,6 +10,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <ranges>
 #include <span>
 
@@ -35,14 +37,12 @@
 namespace contour::display::glow
 {
 
-/// The profile's glow settings, as the renderer consumes them.
-struct Settings
+/// One glyph draw of the frame, as the text pass recorded it: what the bright pass replays.
+struct GlyphDraw
 {
-    float intensity = 0.5f;  ///< Strength, 0 to 1 (exposureGain).
-    float threshold = 0.85f; ///< Where glow begins, relative to ordinary text (brightPassRamp).
-    float radius = 0.5f;     ///< Reach of the halo, in cell heights (blurSigma).
-
-    bool operator==(Settings const&) const = default;
+    std::uint32_t firstVertex = 0;      ///< First vertex in the frame's text vertex buffer.
+    std::uint32_t vertexCount = 0;      ///< Number of vertices.
+    std::optional<ScissorRect> scissor; ///< The draw's item-relative inner scissor, if any.
 };
 
 /// A colour with components in [0, 1], as the shaders see vertex colours.
@@ -259,16 +259,16 @@ inline constexpr float MaxBlurSigma = static_cast<float>(2 * (MaxBlurTaps - 1)) 
     return std::max(1, (extent + DownsampleFactor - 1) / DownsampleFactor);
 }
 
-/// Converts the profile's glow section to renderer settings; a disabled glow has zero intensity.
-/// @param config The profile's @c glow entry.
-/// @return The settings RhiGlow runs with.
-[[nodiscard]] constexpr Settings settingsOf(config::GlowConfig const& config) noexcept
+/// Whether a frame runs the glow at all: switched on, with some strength, on a dark scheme.
+/// @param config     The profile's @c glow entry.
+/// @param foreground The palette's default foreground.
+/// @param background The palette's default background.
+/// @return True if the glow is drawn.
+[[nodiscard]] constexpr bool isShown(config::GlowConfig const& config,
+                                     Rgb foreground,
+                                     Rgb background) noexcept
 {
-    return Settings {
-        .intensity = config.enabled ? std::clamp(config.intensity, 0.0f, 1.0f) : 0.0f,
-        .threshold = std::clamp(config.threshold, 0.0f, 1.0f),
-        .radius = std::clamp(config.radius, 0.0f, 1.0f),
-    };
+    return config.enabled && exposureGain(config.intensity) > 0.0f && isDarkScheme(foreground, background);
 }
 
 /// @return @p color with its 8-bit channels scaled to [0, 1].

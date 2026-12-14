@@ -1149,14 +1149,19 @@ void TerminalDisplay::prepareFrameRhi(QRhi* rhi,
 
     // Text glow: measured against this frame's palette (a theme switch or OSC 10/11 retunes it at once)
     // and sized to this frame's cell, then rendered offscreen for recordDraws() to composite.
-    auto& terminal = _session->terminal();
-    auto const [foreground, background] = terminal.runUnderStateLock([&] {
-        auto const& palette = terminal.colorPalette();
-        return std::pair { palette.defaultForeground, palette.defaultBackground };
-    });
-    renderTarget->setGlowReference(
-        glow::rgbOf(foreground), glow::rgbOf(background), gridMetrics().cellSize.height.as<float>());
-    renderTarget->recordGlowPass(rhi, cb);
+    // Off by default, so the palette read (a state lock the parser thread contends for) is paid only
+    // when the profile asked for the glow.
+    if (renderTarget->isGlowEnabled())
+    {
+        auto& terminal = _session->terminal();
+        auto const [foreground, background] = terminal.runUnderStateLock([&] {
+            auto const& palette = terminal.colorPalette();
+            return std::pair { palette.defaultForeground, palette.defaultBackground };
+        });
+        renderTarget->setGlowReference(
+            glow::rgbOf(foreground), glow::rgbOf(background), gridMetrics().cellSize.height.as<float>());
+        renderTarget->recordGlowPass(rhi, cb);
+    }
 }
 
 void TerminalDisplay::recordFrameRhi(QSGRenderNode::RenderState const* state)
@@ -2321,7 +2326,7 @@ void TerminalDisplay::setHyperlinkDecoration(vtrasterizer::Decorator normal, vtr
 
 void TerminalDisplay::setGlow(config::GlowConfig const& config)
 {
-    _glowSettings = glow::settingsOf(config);
+    _glowSettings = config;
     // The render thread reads the settings in prepareFrameRhi(), under the same frame lock.
     auto const frameGuard = _renderer->lockForFrame();
     if (_renderTarget)

@@ -28,6 +28,13 @@ namespace contour::display
 
 class RhiGlow;
 
+/// @return @p rect as a QRhi scissor, a negative extent clamped to zero.
+/// @param rect The scissor in framebuffer pixels, bottom-left origin.
+[[nodiscard]] inline QRhiScissor toRhiScissor(ScissorRect const& rect) noexcept
+{
+    return QRhiScissor(rect.x, rect.y, std::max(0, rect.width), std::max(0, rect.height));
+}
+
 /// Deleter that destroys a QRhi resource through its virtual destructor.
 ///
 /// QRhi factory methods (QRhi::newBuffer, newTexture, ...) hand back ownership as a raw pointer; the
@@ -81,11 +88,11 @@ class RhiRenderer final:
     /**
      * @param targetSurfaceSize Initial render target size in pixels (the size that can be rendered to).
      * @param textureTileSize   Size in pixels for each tile. This should be the grid cell size.
-     * @param glowSettings      The profile's text glow (intensity 0 disables it).
+     * @param glowSettings      The profile's text glow.
      */
     RhiRenderer(vtbackend::ImageSize targetSurfaceSize,
                 vtbackend::ImageSize textureTileSize,
-                glow::Settings glowSettings);
+                config::GlowConfig glowSettings);
 
     ~RhiRenderer() override;
 
@@ -235,8 +242,11 @@ class RhiRenderer final:
     void recordScreenshotPass(QRhi* rhi, QRhiCommandBuffer* cb);
 
     /// Live reconfiguration of the text glow (config reload).
-    /// @param settings The new settings; intensity 0 disables the glow.
-    void setGlow(glow::Settings settings) noexcept;
+    /// @param settings The new settings.
+    void setGlow(config::GlowConfig settings) noexcept;
+
+    /// @return True if the profile switched the glow on; the palette is read for it only then.
+    [[nodiscard]] bool isGlowEnabled() const noexcept;
 
     /// Live reconfiguration of what the glow is measured against (theme switch, OSC 10/11, zoom).
     /// @param foreground The palette's default foreground.
@@ -653,6 +663,7 @@ class RhiRenderer final:
     std::vector<float> _frameRectVertices;      ///< Accumulated rect-pass vertices for the current frame.
     std::vector<float> _frameTextVertices;      ///< Accumulated text-pass vertices for the current frame.
     std::vector<FrameDrawItem> _frameDrawItems; ///< Ordered draw calls for the current frame.
+    std::vector<glow::GlyphDraw> _glowGlyphs;   ///< The frame's text draws, for the glow (kept for capacity).
 
     // The single resource-update batch accumulated across this frame's execute() calls (vertex/uniform
     // writes and atlas uploads), flushed onto the command buffer once in flushFrame(). Non-owning (owned by

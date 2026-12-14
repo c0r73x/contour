@@ -70,12 +70,19 @@ void main()
         return;
     }
 
+    // Most text sits below the ramp: decide that from the vertex colour before paying four atlas fetches.
+    float weight = smoothstep(ubuf.u_glowRamp.x, ubuf.u_glowRamp.y, perceivedBrightness(fs_textColor.rgb));
+    if (weight <= 0.0)
+    {
+        fragColor = vec4(0.0);
+        return;
+    }
+
     vec4 pixel = boxSample(fs_TexCoord.xy);
     bool lcd = selector == FRAGMENT_SELECTOR_GLYPH_LCD || selector == FRAGMENT_SELECTOR_GLYPH_LCD_SIMPLE;
     // Grayscale and outlined glyphs keep their fill coverage in red; the outline itself does not glow.
     float coverage = lcd ? max(max(pixel.r, pixel.g), pixel.b) : pixel.r;
 
-    float weight = smoothstep(ubuf.u_glowRamp.x, ubuf.u_glowRamp.y, perceivedBrightness(fs_textColor.rgb));
     float emitted = coverage * fs_textColor.a * weight;
 
     // Premultiplied, accumulated additively: overlapping glyphs add their light.

@@ -167,11 +167,6 @@ namespace
                                                                    : QRhiTexture::RGBA8;
     }
 
-    [[nodiscard]] QRhiScissor toRhiScissor(ScissorRect const& rect) noexcept
-    {
-        return QRhiScissor(rect.x, rect.y, std::max(0, rect.width), std::max(0, rect.height));
-    }
-
 } // namespace
 
 void RhiGlow::setReference(glow::Rgb foreground, glow::Rgb background, float cellHeight) noexcept
@@ -183,7 +178,7 @@ void RhiGlow::setReference(glow::Rgb foreground, glow::Rgb background, float cel
 
 bool RhiGlow::isActive() const noexcept
 {
-    return _settings.intensity > 0.0f && glow::isDarkScheme(_foreground, _background);
+    return glow::isShown(_settings, _foreground, _background);
 }
 
 void RhiGlow::releaseResources() noexcept
@@ -201,7 +196,6 @@ void RhiGlow::releaseResources() noexcept
     _targets = {};
     _targetRpDesc.reset();
     _targetSize = {};
-    _itemPixelSize = {};
     _rhi = nullptr;
     _hasComposite = false;
 }
@@ -231,7 +225,6 @@ bool RhiGlow::ensureTargets(QRhi* rhi, QSize itemPixelSize)
 
     auto const targetSize = QSize(glow::downsampledExtent(itemPixelSize.width()),
                                   glow::downsampledExtent(itemPixelSize.height()));
-    _itemPixelSize = itemPixelSize;
     if (targetSize == _targetSize && _targets[0].renderTarget && _targets[1].renderTarget)
         return true;
 
