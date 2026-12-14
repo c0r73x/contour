@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <contour/display/GlowMath.hpp>
 #include <contour/display/ScissorRect.hpp>
 #include <contour/display/ShaderConfig.hpp>
 
@@ -24,6 +25,8 @@
 
 namespace contour::display
 {
+
+class RhiGlow;
 
 /// Deleter that destroys a QRhi resource through its virtual destructor.
 ///
@@ -78,8 +81,11 @@ class RhiRenderer final:
     /**
      * @param targetSurfaceSize Initial render target size in pixels (the size that can be rendered to).
      * @param textureTileSize   Size in pixels for each tile. This should be the grid cell size.
+     * @param glowSettings      The profile's text glow (intensity 0 disables it).
      */
-    RhiRenderer(vtbackend::ImageSize targetSurfaceSize, vtbackend::ImageSize textureTileSize);
+    RhiRenderer(vtbackend::ImageSize targetSurfaceSize,
+                vtbackend::ImageSize textureTileSize,
+                glow::Settings glowSettings);
 
     ~RhiRenderer() override;
 
@@ -228,6 +234,22 @@ class RhiRenderer final:
     /// @param cb  The live command buffer to record the offscreen pass onto.
     void recordScreenshotPass(QRhi* rhi, QRhiCommandBuffer* cb);
 
+    /// Live reconfiguration of the text glow (config reload).
+    /// @param settings The new settings; intensity 0 disables the glow.
+    void setGlow(glow::Settings settings) noexcept;
+
+    /// Live reconfiguration of what the glow is measured against (theme switch, OSC 10/11, zoom).
+    /// @param foreground The palette's default foreground.
+    /// @param background The palette's default background.
+    /// @param cellHeight The cell height in device pixels.
+    void setGlowReference(glow::Rgb foreground, glow::Rgb background, float cellHeight) noexcept;
+
+    /// Records the text glow's offscreen passes for this frame (see RhiGlow). Called from the render node's
+    /// prepare() after flushFrame(), like recordScreenshotPass(); recordDraws() then composites the result.
+    /// @param rhi The scene graph's RHI instance.
+    /// @param cb  The live command buffer.
+    void recordGlowPass(QRhi* rhi, QRhiCommandBuffer* cb);
+
     /// Delivers a completed offscreen screenshot readback to the pending callback, if any.
     ///
     /// Called once per frame (from the render node) so a readback scheduled on the previous frame — whose
@@ -254,14 +276,14 @@ class RhiRenderer final:
   public slots:
     void initialize();
 
-  private:
-    // private helper methods
-    //
-
     /// Loads a baked .qsb shader blob from the Qt resource system and deserializes it into a QShader.
     /// @param resourcePath The qrc path of the .qsb blob (e.g. ":/contour/display/shaders/text.vert.qsb").
     /// @return The deserialized shader; an invalid QShader if the resource could not be read.
     [[nodiscard]] static QShader loadShader(QString const& resourcePath);
+
+  private:
+    // private helper methods
+    //
 
     // Forward reference: the pass descriptor accessor is defined out-of-line after the struct.
 
@@ -700,6 +722,10 @@ class RhiRenderer final:
     RhiPipeline _screenshotRectPipeline;  ///< Rect pass built against the offscreen render-pass desc.
     RhiPipeline _screenshotTextPipeline;  ///< Text pass built against the offscreen render-pass desc.
     RhiPipeline _screenshotImagePipeline; ///< Image pass built against the offscreen render-pass desc.
+
+    /// The text glow's targets, pipelines and settings. Never null; a pointer only so this header need not
+    /// include RhiGlow.hpp, which includes it.
+    std::unique_ptr<RhiGlow> _glow;
     // }}}
 
     // render state cache

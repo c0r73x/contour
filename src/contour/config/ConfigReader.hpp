@@ -466,6 +466,7 @@ struct YAMLConfigReader
     void loadFromEntry(YAML::Node const& node, std::string const& entry, MouseConfig& where);
     void loadFromEntry(YAML::Node const& node, std::string const& entry, StatusLineConfig& where);
     void loadFromEntry(YAML::Node const& node, std::string const& entry, BackgroundConfig& where);
+    void loadFromEntry(YAML::Node const& node, std::string const& entry, GlowConfig& where);
     void loadFromEntry(YAML::Node const& node, std::string const& entry, HyperlinkDecorationConfig& where);
     /// Reads link_detection: per screen group, which of urls and file_paths are detected; a key left out
     /// keeps the value already in @p where.
@@ -1080,6 +1081,11 @@ struct Writer
     [[nodiscard]] std::string format(std::string_view doc, BackgroundConfig const& v)
     {
         return format(doc, v.opacity, v.blur);
+    }
+
+    [[nodiscard]] std::string format(std::string_view doc, GlowConfig const& v)
+    {
+        return format(doc, v.enabled, v.intensity, v.threshold, v.radius);
     }
 
     [[nodiscard]] std::string format(std::string_view doc, HyperlinkDecorationConfig const& v)

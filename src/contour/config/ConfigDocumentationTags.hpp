@@ -90,6 +90,7 @@ struct MomentumScrolling {};
 struct HighlightTimeout {};
 struct HighlightDoubleClickerWord {};
 struct Background {};
+struct Glow {};
 struct Bell {};
 struct FrozenDecMode {};
 struct Live {};

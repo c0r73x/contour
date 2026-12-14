@@ -3,6 +3,7 @@
 
 #include <contour/config/ConfigFwd.hpp>
 #include <contour/display/ContentScale.hpp>
+#include <contour/display/GlowMath.hpp>
 #include <contour/display/ImeQueryRect.hpp>
 #include <contour/display/RedrawCoalescer.hpp>
 #include <contour/display/RenderState.hpp>
@@ -312,6 +313,7 @@ class TerminalDisplay: public QQuickItem, public session::DisplaySurface
     void setTabBarPosition(config::TabBarPosition position) final;
     void toggleInputMethodEditorHandling() final;
     void setHyperlinkDecoration(vtrasterizer::Decorator normal, vtrasterizer::Decorator hover) final;
+    void setGlow(config::GlowConfig const& config) final;
 
     // terminal events
     void scheduleRedraw() final;
@@ -595,6 +597,8 @@ class TerminalDisplay: public QQuickItem, public session::DisplaySurface
     /// The RHI render target. Owned here; released on the render thread (its GPU resources must be)
     /// via destroyRenderer() / CleanupJob, or by ~TerminalDisplay's RAII on a bare-window teardown.
     std::unique_ptr<display::RhiRenderer> _renderTarget;
+    display::glow::Settings _glowSettings { .intensity =
+                                                0.0f }; ///< The profile's glow; off until configured.
     /// Shared liveness cell handed to every TerminalRenderNode (see DisplayLiveness): the node's
     /// render-phase callbacks load the display from it, and ~TerminalDisplay publishes null + fences
     /// the render thread, making GUI-thread destruction safe against an in-flight frame.

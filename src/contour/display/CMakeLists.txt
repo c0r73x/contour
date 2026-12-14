@@ -9,7 +9,9 @@ set(QT_RESOURCES DisplayResources.qrc)
 add_library(ContourTerminalDisplay STATIC
     ContentScale.cpp ContentScale.hpp
     ImageDecoding.cpp ImageDecoding.hpp
+    GlowMath.hpp
     ImagePremultiply.hpp
+    RhiGlow.cpp RhiGlow.hpp
     RhiRenderer.cpp RhiRenderer.hpp
     ShaderConfig.cpp ShaderConfig.hpp
     TerminalDisplay.cpp TerminalDisplay.hpp
@@ -35,6 +37,11 @@ qt6_add_shaders(ContourTerminalDisplay "contour_rhi_shaders"
         shaders/text.vert
         shaders/text.frag
         shaders/image.frag
+        shaders/glow_bright.frag
+        shaders/glow_fullscreen.vert
+        shaders/glow_blur.frag
+        shaders/glow_composite.vert
+        shaders/glow_composite.frag
 )
 
 # Disable all deprecated Qt functions prior to Qt 6.0

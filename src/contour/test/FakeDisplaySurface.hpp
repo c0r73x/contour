@@ -58,6 +58,7 @@ class FakeDisplaySurface final: public session::DisplaySurface
     std::vector<config::TabBarVisibility> tabBarVisibilities;
     std::vector<config::TabBarPosition> tabBarPositions;
     std::vector<bool> blurBehindRequests;
+    std::vector<config::GlowConfig> glowsSet;
 
     /// Atomic, as the session posts and asks for a redraw from its parser thread as well as the GUI thread.
     std::atomic<int> postCount = 0;
@@ -151,6 +152,7 @@ class FakeDisplaySurface final: public session::DisplaySurface
     {
         hyperlinkDecorations.emplace_back(normal, hover);
     }
+    void setGlow(config::GlowConfig const& config) override { glowsSet.push_back(config); }
     void setMouseCursorShape(input::MouseCursorShape newCursorShape) override
     {
         cursorShapes.push_back(newCursorShape);

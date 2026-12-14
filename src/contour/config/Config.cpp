@@ -2240,6 +2240,7 @@ void YAMLConfigReader::loadProfileBody(YAML::Node const& child,
         loadFromEntry(child, "vi_mode_scrolloff", where.modalCursorScrollOff);
         loadFromEntry(child, "status_line", where.statusLine);
         loadFromEntry(child, "background", where.background);
+        loadFromEntry(child, "glow", where.glow);
         // clang-format on
 
         loadFromEntry(child, "colors", where.colors);
@@ -4104,6 +4105,19 @@ void YAMLConfigReader::loadFromEntry(YAML::Node const& node,
         loadFromEntry(child, "opacity", where.opacity);
         loadFromEntry(child, "blur", where.blur);
     }
+}
+
+void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& entry, GlowConfig& where)
+{
+    auto const child = node[entry];
+    if (!child)
+        return;
+    loadFromEntry(child, "enabled", where.enabled);
+    loadFromEntry(child, "intensity", where.intensity);
+    loadFromEntry(child, "threshold", where.threshold);
+    loadFromEntry(child, "radius", where.radius);
+    for (auto* const value: { &where.intensity, &where.threshold, &where.radius })
+        *value = std::clamp(*value, 0.0f, 1.0f);
 }
 
 void YAMLConfigReader::loadFromEntry(YAML::Node const& node,

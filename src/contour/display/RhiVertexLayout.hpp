@@ -82,5 +82,38 @@ inline constexpr std::uint32_t TextUniformBlockSize = 96;
 inline constexpr std::uint32_t ImageUniformSizeOffset = 0;
 /// Allocated size of the image uniform block (std140, multiple of 16).
 inline constexpr std::uint32_t ImageUniformBlockSize = 16;
+
+// Glow bright pass UBO (glow_bright.frag): the text block above, followed by
+//   `vec4 u_glowRamp` @ 96 (x = ramp low, y = ramp high, z = chroma weight) and
+//   `vec4 u_atlasTexel` @ 112 (xy = one atlas texel in uv; ESSL 100 has no textureSize).
+/// Byte offset of `u_glowRamp` (vec4) in the glow bright-pass uniform block.
+inline constexpr std::uint32_t GlowBrightRampOffset = TextUniformBlockSize;
+/// Byte offset of `u_atlasTexel` (vec4) in the glow bright-pass uniform block.
+inline constexpr std::uint32_t GlowBrightAtlasTexelOffset = GlowBrightRampOffset + Vec4Size;
+/// Allocated size of the glow bright-pass uniform block (std140, multiple of 16).
+inline constexpr std::uint32_t GlowBrightUniformBlockSize = GlowBrightAtlasTexelOffset + Vec4Size;
+
+// Glow blur UBO (glow_blur.frag) { vec4 u_direction; vec4 u_taps[12]; }:
+//   u_direction @ 0 (xy = one texel along the axis in uv, zw = one texel in uv on both axes),
+//   u_taps @ 16 (x offset, y weight; u_taps[0].z = tap count).
+/// Byte offset of `u_direction` (vec4) in the glow blur uniform block.
+inline constexpr std::uint32_t GlowBlurDirectionOffset = 0;
+/// Byte offset of `u_taps` (vec4[12], std140 stride 16) in the glow blur uniform block.
+inline constexpr std::uint32_t GlowBlurTapsOffset = Vec4Size;
+/// Number of entries in `u_taps`; must equal glow::MaxBlurTaps.
+inline constexpr std::uint32_t GlowBlurTapCount = 12;
+/// Allocated size of the glow blur uniform block (std140, multiple of 16).
+inline constexpr std::uint32_t GlowBlurUniformBlockSize = GlowBlurTapsOffset + (GlowBlurTapCount * Vec4Size);
+
+// Glow composite UBO (glow_composite.vert/.frag) { mat4 u_transform; vec4 u_item; vec4 u_uvScale; }:
+//   u_transform @ 0, u_item @ 64 (xy item size, z flip v, w gain), u_uvScale @ 80 (xy item extent in uv).
+/// Byte offset of `u_transform` (mat4) in the glow composite uniform block.
+inline constexpr std::uint32_t GlowCompositeTransformOffset = 0;
+/// Byte offset of `u_item` (vec4) in the glow composite uniform block.
+inline constexpr std::uint32_t GlowCompositeItemOffset = Mat4Size;
+/// Byte offset of `u_uvScale` (vec4) in the glow composite uniform block.
+inline constexpr std::uint32_t GlowCompositeUvScaleOffset = Mat4Size + Vec4Size;
+/// Allocated size of the glow composite uniform block (std140, multiple of 16).
+inline constexpr std::uint32_t GlowCompositeUniformBlockSize = Mat4Size + (2 * Vec4Size);
 // }}}
 } // namespace contour::display::rhilayout

@@ -8048,6 +8048,12 @@ void TerminalSession::activateProfile(string const& newProfileName, ProfileWindo
                 _display->refitPage();
         });
 
+    if (_display != nullptr)
+        _display->post([this]() {
+            if (_display)
+                _display->setGlow(_profile.glow.value());
+        });
+
     // _profile was just replaced, so every QML binding reading a profile-derived property is now stale.
     emitProfileDerivedPropertiesChanged();
 
@@ -8307,6 +8313,7 @@ void TerminalSession::configureDisplay()
 
     _display->setHyperlinkDecoration(_profile.hyperlinkDecoration.value().normal,
                                      _profile.hyperlinkDecoration.value().hover);
+    _display->setGlow(_profile.glow.value());
 
     // Re-emit the current title to the freshly-attached display. This runs on the GUI thread, so read
     // it via resolvedWindowTitle() (locked copy) rather than the lock-free windowTitle() reference,

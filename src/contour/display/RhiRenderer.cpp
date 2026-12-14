@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <contour/display/ImagePremultiply.hpp>
 #include <contour/display/Logging.hpp>
+#include <contour/display/RhiGlow.hpp>
 #include <contour/display/RhiRenderer.hpp>
 #include <contour/display/RhiVertexLayout.hpp>
 #include <contour/display/ScreenshotReadback.hpp>
@@ -147,8 +148,10 @@ namespace
  */
 
 RhiRenderer::RhiRenderer(vtbackend::ImageSize targetSurfaceSize,
-                         [[maybe_unused]] vtbackend::ImageSize textureTileSize):
-    _startTime { chrono::steady_clock::now().time_since_epoch() }
+                         [[maybe_unused]] vtbackend::ImageSize textureTileSize,
+                         glow::Settings glowSettings):
+    _startTime { chrono::steady_clock::now().time_since_epoch() },
+    _glow { std::make_unique<RhiGlow>(glowSettings) }
 {
     // Log the requested argument, not _renderTargetSize: setRenderSize() below is what assigns the member,
     // so reading it here would always report the default-constructed 0x0.
@@ -1122,6 +1125,20 @@ void RhiRenderer::recordDraws()
 
     replayDrawItems(_commandBuffer, _frameRenderTarget->pixelSize(), /*offscreen*/ false);
 
+    // The glow composite goes over everything the terminal drew, clipped to the pane like its own draws.
+    if (_glow->hasComposite())
+    {
+        auto const targetPixelSize = _frameRenderTarget->pixelSize();
+        auto* const pipeline = _glow->compositePipeline();
+        _commandBuffer->setGraphicsPipeline(pipeline);
+        _commandBuffer->setViewport(QRhiViewport(0.0f,
+                                                 0.0f,
+                                                 static_cast<float>(targetPixelSize.width()),
+                                                 static_cast<float>(targetPixelSize.height())));
+        applyScissor(pipeline, std::nullopt, targetPixelSize, /*offscreen*/ false);
+        _glow->drawComposite(_commandBuffer);
+    }
+
     // The per-frame handles + accumulators are valid only for the duration of this frame.
     _commandBuffer = nullptr;
     _frameRenderTarget = nullptr;
@@ -1637,6 +1654,52 @@ void RhiRenderer::setTextOutline(float /*thickness*/, vtbackend::RGBAColor color
 
 void RhiRenderer::inspect(std::ostream& /*output*/) const
 {
+}
+
+void RhiRenderer::setGlow(glow::Settings settings) noexcept
+{
+    _glow->setSettings(settings);
+}
+
+void RhiRenderer::setGlowReference(glow::Rgb foreground, glow::Rgb background, float cellHeight) noexcept
+{
+    _glow->setReference(foreground, background, cellHeight);
+}
+
+void RhiRenderer::recordGlowPass(QRhi* rhi, QRhiCommandBuffer* cb)
+{
+    ZoneScoped;
+    if (!_glow->isActive() || !pipelinesReady() || _renderPassDescriptor == nullptr)
+        return;
+
+    // The bright pass replays the text pass's glyph draws only: images and colour emoji carry their own
+    // colours, and the rect pass (backgrounds, cursor, decorations) is not text.
+    auto glyphs = std::vector<RhiGlow::GlyphDraw> {};
+    for (auto const& item: _frameDrawItems)
+        if (item.pass == FramePass::Text)
+            glyphs.push_back(RhiGlow::GlyphDraw {
+                .firstVertex = item.firstVertex,
+                .vertexCount = item.vertexCount,
+                .scissor = item.scissor,
+            });
+
+    auto textLayout = QRhiVertexInputLayout {};
+    textLayout.setBindings({ QRhiVertexInputBinding(TextVertexStride) });
+    textLayout.setAttributes(textVertexAttributes().begin(), textVertexAttributes().end());
+
+    _glow->record(RhiGlow::Frame {
+        .rhi = rhi,
+        .commandBuffer = cb,
+        .sceneRpDesc = _renderPassDescriptor,
+        .itemPixelSize = QSize(unbox<int>(_renderTargetSize.width), unbox<int>(_renderTargetSize.height)),
+        .modelMatrix = _modelMatrix,
+        .itemToClip = _projectionMatrix,
+        .textVertices = _textPipeline.vertexBuffer.get(),
+        .atlas = _atlasTexture.get(),
+        .atlasSampler = _atlasSampler.get(),
+        .textLayout = &textLayout,
+        .glyphs = glyphs,
+    });
 }
 
 } // namespace contour::display

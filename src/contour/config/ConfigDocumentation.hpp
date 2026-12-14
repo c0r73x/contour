@@ -1182,6 +1182,21 @@ constexpr StringLiteral BackgroundConfig {
     "\n"
 };
 
+constexpr StringLiteral GlowConfig {
+    "glow:\n"
+    "    {comment} A soft glow around bright text. Brighter colors glow more: text at the profile's\n"
+    "    {comment} foreground brightness barely glows, bold-bright and saturated colors glow fully.\n"
+    "    {comment} Only applied on dark color schemes.\n"
+    "    enabled: {}\n"
+    "    {comment} Strength of the glow, 0.0 (none) to 1.0.\n"
+    "    intensity: {}\n"
+    "    {comment} Where glowing starts, 0.0 (the background's brightness) to 1.0 (the foreground's).\n"
+    "    threshold: {}\n"
+    "    {comment} How far the glow reaches, as a fraction of a cell height, 0.0 to 1.0.\n"
+    "    radius: {}\n"
+    "\n"
+};
+
 constexpr StringLiteral BellConfig {
     "\n"
     "bell:\n"
@@ -4049,6 +4064,33 @@ constexpr StringLiteral BackgroundWeb {
     "\n"
 };
 
+constexpr StringLiteral GlowWeb {
+    "section in the configuration file adds a soft glow around bright text.\n"
+    "\n"
+    "``` yaml\n"
+    "profiles:\n"
+    "  profile_name:\n"
+    "    glow:\n"
+    "      enabled: false\n"
+    "      intensity: 0.5\n"
+    "      threshold: 0.85\n"
+    "      radius: 0.5\n"
+    "```\n"
+    "\n"
+    "The glow follows perceived brightness, not the color value alone: each glyph's glow is weighted by "
+    "how far its color stands above the scheme's own foreground, with saturated colors counted a little "
+    "brighter than their luma (as the eye sees them). Ordinary text therefore stays crisp while bright "
+    "and bold-bright colors bloom softly. It is computed at half resolution, kept below white by a "
+    "screen blend, and switched off on light color schemes, where a glow would only blur the text.\n"
+    "\n"
+    "- `enabled`: turns the glow on.\n"
+    "- `intensity`: strength of the glow, from 0.0 (none) to 1.0.\n"
+    "- `threshold`: where glowing starts, between the background's brightness (0.0) and the "
+    "foreground's (1.0). Lower values let more text glow.\n"
+    "- `radius`: how far the glow spreads, as a fraction of a cell height, from 0.0 to 1.0.\n"
+    "\n"
+};
+
 constexpr StringLiteral ColorsWeb {
 
     "section in the configuration file allows you to specify the colorscheme to use for the terminal. You "
@@ -4794,6 +4836,10 @@ struct Text<HighlightDoubleClickerWord>:
 };
 template <>
 struct Text<Background>: DocumentationEntry<BackgroundConfig, BackgroundWeb>
+{
+};
+template <>
+struct Text<Glow>: DocumentationEntry<GlowConfig, GlowWeb>
 {
 };
 template <>

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <contour/config/GlowConfig.hpp>
 #include <contour/config/TabBarMode.hpp>
 #include <contour/input/MouseMapping.hpp>
 
@@ -178,6 +179,10 @@ class DisplaySurface
     /// @param normal The decoration for a hyperlink at rest.
     /// @param hover  The decoration for the hovered hyperlink.
     virtual void setHyperlinkDecoration(vtrasterizer::Decorator normal, vtrasterizer::Decorator hover) = 0;
+
+    /// Sets the profile's text glow (applied from the next frame).
+    /// @param config The glow settings; @c enabled false turns it off.
+    virtual void setGlow(config::GlowConfig const& config) = 0;
 
     /// Sets the mouse cursor shape over this surface (the VT-driven shape, or hidden while typing).
     /// @param newCursorShape The shape to show.

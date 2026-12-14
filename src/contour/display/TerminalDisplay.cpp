@@ -1006,7 +1006,7 @@ void TerminalDisplay::createRenderer()
         _renderer->reserveAtlasForPage(fit.pageSize);
     }
 
-    _renderTarget = std::make_unique<RhiRenderer>(precalculatedTargetSize, textureTileSize);
+    _renderTarget = std::make_unique<RhiRenderer>(precalculatedTargetSize, textureTileSize, _glowSettings);
     _renderer->setRenderTarget(*_renderTarget);
 
     // The terminal no longer paints from the window's beforeRendering/afterRendering signals (which fired
@@ -1136,6 +1136,17 @@ void TerminalDisplay::prepareFrameRhi(QRhi* rhi,
     renderTarget->deliverScreenshot();
     if (renderTarget->screenshotRequested())
         renderTarget->recordScreenshotPass(rhi, cb);
+
+    // Text glow: measured against this frame's palette (a theme switch or OSC 10/11 retunes it at once)
+    // and sized to this frame's cell, then rendered offscreen for recordDraws() to composite.
+    auto& terminal = _session->terminal();
+    auto const [foreground, background] = terminal.runUnderStateLock([&] {
+        auto const& palette = terminal.colorPalette();
+        return std::pair { palette.defaultForeground, palette.defaultBackground };
+    });
+    renderTarget->setGlowReference(
+        glow::rgbOf(foreground), glow::rgbOf(background), gridMetrics().cellSize.height.as<float>());
+    renderTarget->recordGlowPass(rhi, cb);
 }
 
 void TerminalDisplay::recordFrameRhi(QSGRenderNode::RenderState const* state)
@@ -2283,6 +2294,16 @@ void TerminalDisplay::toggleInputMethodEditorHandling()
 void TerminalDisplay::setHyperlinkDecoration(vtrasterizer::Decorator normal, vtrasterizer::Decorator hover)
 {
     _renderer->setHyperlinkDecoration(normal, hover);
+}
+
+void TerminalDisplay::setGlow(config::GlowConfig const& config)
+{
+    _glowSettings = glow::settingsOf(config);
+    // The render thread reads the settings in prepareFrameRhi(), under the same frame lock.
+    auto const frameGuard = _renderer->lockForFrame();
+    if (_renderTarget)
+        _renderTarget->setGlow(_glowSettings);
+    scheduleRedraw();
 }
 // }}}
 

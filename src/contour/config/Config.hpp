@@ -11,6 +11,7 @@
 #include <contour/config/ConfigFwd.hpp>
 #include <contour/config/DefaultsEdition.hpp>
 #include <contour/config/FinishNotificationConfig.hpp>
+#include <contour/config/GlowConfig.hpp>
 #include <contour/config/GpuSelector.hpp>
 #include <contour/config/HostUrl.hpp>
 #include <contour/config/KeyboardPlatformKind.hpp>
@@ -1182,6 +1183,7 @@ struct TerminalProfile
         .extension = std::nullopt } };
     ConfigEntry<std::vector<ExtensionConfig>, documentation::Extensions> extensions {};
     ConfigEntry<BackgroundConfig, documentation::Background> background {};
+    ConfigEntry<GlowConfig, documentation::Glow> glow {};
     ConfigEntry<ColorConfig, documentation::Colors> colors { defaultColors(defaultsEdition) };
     ConfigEntry<HyperlinkDecorationConfig, documentation::HyperlinkDecoration> hyperlinkDecoration {
         HyperlinkDecorationConfig { .mode = editionDefaults(defaultsEdition).linkDecoration }
