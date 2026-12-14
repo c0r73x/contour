@@ -83,11 +83,16 @@ inline constexpr std::uint32_t ImageUniformSizeOffset = 0;
 /// Allocated size of the image uniform block (std140, multiple of 16).
 inline constexpr std::uint32_t ImageUniformBlockSize = 16;
 
-// Glow bright pass UBO (glow_bright.frag): the text block above, followed by
-//   `vec4 u_glowRamp` @ 96 (x = ramp low, y = ramp high, z = chroma weight) and
-//   `vec4 u_atlasTexel` @ 112 (xy = one atlas texel in uv; ESSL 100 has no textureSize).
+// Glow bright pass: text.vert's block above at binding 0 for the vertex stage, and glow_bright.frag's own
+// block at binding 2, { vec4 u_glowRamp; vec4 u_atlasTexel; }:
+//   `vec4 u_glowRamp` @ 0 (x = ramp low, y = ramp high, z = chroma weight) and
+//   `vec4 u_atlasTexel` @ 16 (xy = one atlas texel in uv; ESSL 100 has no textureSize).
+// A block of its own rather than an extension of text.vert's: OpenGL requires a block of one name to be
+// identical in every stage of a program, so the fragment stage must not redeclare `Buf` differently.
+/// Binding of the glow bright-pass uniform block (glow_bright.frag's `GlowBuf`).
+inline constexpr int GlowBrightUniformBinding = 2;
 /// Byte offset of `u_glowRamp` (vec4) in the glow bright-pass uniform block.
-inline constexpr std::uint32_t GlowBrightRampOffset = TextUniformBlockSize;
+inline constexpr std::uint32_t GlowBrightRampOffset = 0;
 /// Byte offset of `u_atlasTexel` (vec4) in the glow bright-pass uniform block.
 inline constexpr std::uint32_t GlowBrightAtlasTexelOffset = GlowBrightRampOffset + Vec4Size;
 /// Allocated size of the glow bright-pass uniform block (std140, multiple of 16).

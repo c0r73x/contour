@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <ranges>
 #include <span>
+#include <vector>
 
 namespace contour::display
 {
@@ -136,21 +137,29 @@ namespace
         return buffer;
     }
 
+    /// @param fragmentUniforms A uniform block for the fragment stage alone, bound at
+    ///                         rl::GlowBrightUniformBinding; null for none.
     /// @return Bindings for a uniform block at 0 and a sampled texture at 1, or null (logged) on failure.
-    [[nodiscard]] QRhiResourcePtr<QRhiShaderResourceBindings> createSamplingSrb(QRhi* rhi,
-                                                                                QRhiBuffer* uniforms,
-                                                                                QRhiTexture* texture,
-                                                                                QRhiSampler* sampler)
+    [[nodiscard]] QRhiResourcePtr<QRhiShaderResourceBindings> createSamplingSrb(
+        QRhi* rhi,
+        QRhiBuffer* uniforms,
+        QRhiTexture* texture,
+        QRhiSampler* sampler,
+        QRhiBuffer* fragmentUniforms = nullptr)
     {
-        auto srb = QRhiResourcePtr<QRhiShaderResourceBindings> { rhi->newShaderResourceBindings() };
-        srb->setBindings({
+        auto bindings = std::vector {
             QRhiShaderResourceBinding::uniformBuffer(0,
                                                      QRhiShaderResourceBinding::VertexStage
                                                          | QRhiShaderResourceBinding::FragmentStage,
                                                      uniforms),
             QRhiShaderResourceBinding::sampledTexture(
                 1, QRhiShaderResourceBinding::FragmentStage, texture, sampler),
-        });
+        };
+        if (fragmentUniforms != nullptr)
+            bindings.push_back(QRhiShaderResourceBinding::uniformBuffer(
+                rl::GlowBrightUniformBinding, QRhiShaderResourceBinding::FragmentStage, fragmentUniforms));
+        auto srb = QRhiResourcePtr<QRhiShaderResourceBindings> { rhi->newShaderResourceBindings() };
+        srb->setBindings(bindings.begin(), bindings.end());
         if (!srb->create())
         {
             errorLog()("Failed to create RHI glow shader resource bindings.");
@@ -191,6 +200,7 @@ void RhiGlow::releaseResources() noexcept
     _blurSigma = 0.0f;
     _blurUniformsSize = {};
     _bright = {};
+    _brightParameters.reset();
     _brightAtlas = nullptr;
     _linearSampler.reset();
     _targets = {};
@@ -268,12 +278,15 @@ bool RhiGlow::ensurePipelines(Frame const& frame)
     // Bright pass: the text pipeline's vertex stage and layout, the glow's fragment stage. Its bindings
     // name the atlas, which is replaced on every atlas resize.
     if (!_bright.uniformBuffer)
-        _bright.uniformBuffer = createUniformBuffer(rhi, rl::GlowBrightUniformBlockSize);
-    if (!_bright.uniformBuffer)
+        _bright.uniformBuffer = createUniformBuffer(rhi, rl::TextUniformBlockSize);
+    if (!_brightParameters)
+        _brightParameters = createUniformBuffer(rhi, rl::GlowBrightUniformBlockSize);
+    if (!_bright.uniformBuffer || !_brightParameters)
         return false;
     if (!_bright.srb || _brightAtlas != frame.atlas)
     {
-        _bright.srb = createSamplingSrb(rhi, _bright.uniformBuffer.get(), frame.atlas, frame.atlasSampler);
+        _bright.srb = createSamplingSrb(
+            rhi, _bright.uniformBuffer.get(), frame.atlas, frame.atlasSampler, _brightParameters.get());
         _brightAtlas = _bright.srb ? frame.atlas : nullptr;
     }
     if (!_bright.srb)
@@ -403,14 +416,14 @@ void RhiGlow::record(Frame const& frame)
     auto const ramp = glow::brightPassRamp(_foreground, _background, _settings.threshold);
     auto const rampData = std::array { ramp.low, ramp.high, glow::ChromaWeight, 0.0f };
     updates->updateDynamicBuffer(
-        _bright.uniformBuffer.get(), rl::GlowBrightRampOffset, rl::Vec4Size, rampData.data());
+        _brightParameters.get(), rl::GlowBrightRampOffset, rl::Vec4Size, rampData.data());
     auto const atlasSize = frame.atlas->pixelSize();
     auto const atlasTexel = std::array { 1.0f / static_cast<float>(std::max(1, atlasSize.width())),
                                          1.0f / static_cast<float>(std::max(1, atlasSize.height())),
                                          0.0f,
                                          0.0f };
     updates->updateDynamicBuffer(
-        _bright.uniformBuffer.get(), rl::GlowBrightAtlasTexelOffset, rl::Vec4Size, atlasTexel.data());
+        _brightParameters.get(), rl::GlowBrightAtlasTexelOffset, rl::Vec4Size, atlasTexel.data());
 
     uploadBlurUniforms(updates);
 

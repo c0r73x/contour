@@ -4,29 +4,21 @@
 // quads, into a glow target at half the item's resolution: each glyph emits its colour weighted by how
 // much brighter it is than ordinary text, and the blur passes then spread what it emitted.
 //
-// Uniform block layout (std140, binding=0). The first four members are text.vert's block, unchanged, so
-// the vertex stage reads the transform from where it always does.
+// The vertex stage reads text.vert's block `Buf` (binding 0), which this stage does not declare: OpenGL
+// links both stages into one program, and there a block of one name must be identical in every stage it
+// appears in. The glow's own parameters are a block of their own (std140, binding = 2):
 //
 //   field               | type   | std140 offset | size (bytes)
 //   --------------------+--------+---------------+-------------
-//   u_transform         | mat4   |  0            | 64
-//   u_time              | float  | 64            |  4
-//   pixel_x             | float  | 68            |  4
-//   (pad before vec4)   |        | 72            |  8
-//   u_textOutlineColor  | vec4   | 80            | 16
-//   u_glowRamp          | vec4   | 96            | 16   (x = ramp low, y = ramp high, z = chroma weight)
-//   u_atlasTexel        | vec4   | 112           | 16   (xy = one atlas texel in uv; ESSL 100 lacks textureSize)
-//                       |        | (block size = 128)
-layout(std140, binding = 0) uniform Buf
+//   u_glowRamp          | vec4   |  0            | 16   (x = ramp low, y = ramp high, z = chroma weight)
+//   u_atlasTexel        | vec4   | 16            | 16   (xy = one atlas texel in uv; ESSL 100 lacks textureSize)
+//                       |        | (block size = 32)
+layout(std140, binding = 2) uniform GlowBuf
 {
-    mat4 u_transform;
-    float u_time;
-    float pixel_x;
-    vec4 u_textOutlineColor;
     vec4 u_glowRamp;
     vec4 u_atlasTexel;
 }
-ubuf;
+glow;
 
 layout(binding = 1) uniform sampler2D fs_textureAtlas;
 
@@ -45,7 +37,7 @@ float perceivedBrightness(vec3 c)
 {
     float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
     float chroma = max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b);
-    return luma + ubuf.u_glowRamp.z * chroma;
+    return luma + glow.u_glowRamp.z * chroma;
 }
 
 // The atlas is sampled nearest. One fragment of the half-resolution target covers 2x2 atlas texels, so
@@ -53,7 +45,7 @@ float perceivedBrightness(vec3 c)
 // moves by a pixel.
 vec4 boxSample(vec2 uv)
 {
-    vec2 h = 0.5 * ubuf.u_atlasTexel.xy;
+    vec2 h = 0.5 * glow.u_atlasTexel.xy;
     return 0.25
            * (texture(fs_textureAtlas, uv + vec2(-h.x, -h.y)) + texture(fs_textureAtlas, uv + vec2(h.x, -h.y))
               + texture(fs_textureAtlas, uv + vec2(-h.x, h.y)) + texture(fs_textureAtlas, uv + vec2(h.x, h.y)));
@@ -71,7 +63,7 @@ void main()
     }
 
     // Most text sits below the ramp: decide that from the vertex colour before paying four atlas fetches.
-    float weight = smoothstep(ubuf.u_glowRamp.x, ubuf.u_glowRamp.y, perceivedBrightness(fs_textColor.rgb));
+    float weight = smoothstep(glow.u_glowRamp.x, glow.u_glowRamp.y, perceivedBrightness(fs_textColor.rgb));
     if (weight <= 0.0)
     {
         fragColor = vec4(0.0);

@@ -1162,6 +1162,7 @@ if(CONTOUR_FRONTEND_GUI)
             display/ScissorRect_test.cpp
             display/RhiVertexLayout_test.cpp
             display/GlowMath_test.cpp
+            display/RhiShaderInterface_test.cpp
             display/ScreenshotReadback_test.cpp
             display/ScreenshotRhiReadback_test.cpp
             window/TabColorScheme_test.cpp

@@ -110,8 +110,9 @@ class RhiGlow
     QRhiResourcePtr<QRhiRenderPassDescriptor> _targetRpDesc; ///< Shared by both targets (same format).
     QRhiResourcePtr<QRhiSampler> _linearSampler; ///< Bilinear, clamped: the blur's linear-sampling taps.
 
-    RhiPipeline _bright;                                 ///< text.vert + glow_bright.frag, additive.
-    QRhiTexture* _brightAtlas = nullptr;                 ///< The atlas _bright.srb was built against.
+    RhiPipeline _bright;                           ///< text.vert + glow_bright.frag, additive.
+    QRhiResourcePtr<QRhiBuffer> _brightParameters; ///< glow_bright.frag's own block (ramp, atlas texel).
+    QRhiTexture* _brightAtlas = nullptr;           ///< The atlas _bright.srb was built against.
     QRhiResourcePtr<QRhiGraphicsPipeline> _blurPipeline; ///< glow_fullscreen.vert + glow_blur.frag.
     std::array<QRhiResourcePtr<QRhiShaderResourceBindings>, 2>
         _blurSrbs;                                            ///< [0] reads target 0, [1] target 1.
