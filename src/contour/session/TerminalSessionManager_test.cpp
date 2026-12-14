@@ -2628,9 +2628,11 @@ TEST_CASE("WindowController: holding the reveal modifier alone reveals the heade
         CHECK_FALSE(QTest::qWaitFor([&] { return revealed(*window); }, RevealWaitMs));
         QTest::keyRelease(osWindow, Qt::Key_Alt, Qt::ControlModifier);
 
-        QTest::keyPress(osWindow, Qt::Key_AltGr);
+        // AltGr through sendKeyEvent with explicit (empty) text: keyPress() looks the key's text up in
+        // QTest's ASCII table, which has no AltGr and asserts in Qt builds with assertions enabled.
+        QTest::sendKeyEvent(QTest::Press, osWindow, Qt::Key_AltGr, QString {}, Qt::NoModifier);
         CHECK_FALSE(QTest::qWaitFor([&] { return revealed(*window); }, RevealWaitMs));
-        QTest::keyRelease(osWindow, Qt::Key_AltGr);
+        QTest::sendKeyEvent(QTest::Release, osWindow, Qt::Key_AltGr, QString {}, Qt::NoModifier);
     }
 
     SECTION("an auto-repeated press neither re-arms nor disarms")
