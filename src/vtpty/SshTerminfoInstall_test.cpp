@@ -203,6 +203,10 @@ TEST_CASE("install command runs under a local shell", "[ssh][terminfo]")
     std::filesystem::create_directories(home);
     std::filesystem::create_directories(tmpdir);
     auto const homeEnv = core::testing::ScopedEnv { "HOME", home.string() };
+    // The shells read their startup files from here, not from HOME: left alone, fish ran the user's own
+    // config.fish, whose plugin manager rewrote ~/.config/fish/fish_plugins and printed into the output
+    // judged below.
+    auto const configEnv = core::testing::ScopedEnv { "XDG_CONFIG_HOME", (home / ".config").string() };
     auto const tmpEnv = core::testing::ScopedEnv { "TMPDIR", tmpdir.string() };
     auto const command = commandFor();
 
