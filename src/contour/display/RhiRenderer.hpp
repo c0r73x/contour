@@ -305,6 +305,20 @@ class RhiRenderer final:
         Image, ///< Image pipeline: one whole-image texture, filtered to the size it is drawn at.
     };
 
+    /// Which glow bright pipeline replays a pass's draws.
+    /// @param pass The pass a draw was recorded for.
+    /// @return The glow source, or std::nullopt for images, which carry their own colours.
+    [[nodiscard]] static constexpr std::optional<glow::GlowSource> glowSourceOf(FramePass pass) noexcept
+    {
+        switch (pass)
+        {
+            case FramePass::Rect: return glow::GlowSource::Rect;
+            case FramePass::Text: return glow::GlowSource::Text;
+            case FramePass::Image: return std::nullopt;
+        }
+        return std::nullopt;
+    }
+
     /// How a pass's fragment output is blended onto the target.
     enum class Blending : uint8_t
     {
@@ -663,7 +677,7 @@ class RhiRenderer final:
     std::vector<float> _frameRectVertices;      ///< Accumulated rect-pass vertices for the current frame.
     std::vector<float> _frameTextVertices;      ///< Accumulated text-pass vertices for the current frame.
     std::vector<FrameDrawItem> _frameDrawItems; ///< Ordered draw calls for the current frame.
-    std::vector<glow::GlyphDraw> _glowGlyphs;   ///< The frame's text draws, for the glow (kept for capacity).
+    std::vector<glow::GlowDraw> _glowDraws;     ///< The frame's rect/text draws, for the glow (kept).
 
     // The single resource-update batch accumulated across this frame's execute() calls (vertex/uniform
     // writes and atlas uploads), flushed onto the command buffer once in flushFrame(). Non-owning (owned by

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Unit tests for the text glow's pure decisions (GlowMath.hpp): which colours glow and how much, the
+// Unit tests for the glow's pure decisions (GlowMath.hpp): which colours glow and how much, the
 // blur kernel, the exposure curve, and the downsampled geometry the RHI passes are built from.
 
 #include <contour/display/GlowMath.hpp>
@@ -96,6 +96,20 @@ TEST_CASE("glow: threshold moves where glowing starts", "[glow]")
     // Clamped below the top of the ramp, so the ramp never collapses or inverts.
     auto const extreme = brightPassRamp(LightGreyText, DarkBackground, 10.0f);
     CHECK(extreme.low < extreme.high);
+}
+
+TEST_CASE("glow: backgrounds glow by their colour, the default one never", "[glow]")
+{
+    // The bright pass replays the rect pass too, so a cell background is weighted like a glyph.
+    for (auto const threshold: { 0.0f, 0.5f, contour::config::GlowConfig {}.threshold, 1.0f })
+    {
+        auto const ramp = brightPassRamp(LightGreyText, DarkBackground, threshold);
+        CHECK(glowWeight(DarkBackground, ramp) == 0.0f);
+    }
+
+    auto const ramp = brightPassRamp(LightGreyText, DarkBackground, contour::config::GlowConfig {}.threshold);
+    auto const brightSelection = Rgb { .r = 0.9f, .g = 0.9f, .b = 0.3f };
+    CHECK(glowWeight(brightSelection, ramp) > 0.5f);
 }
 
 TEST_CASE("glow: low-contrast palettes keep a usable ramp", "[glow]")

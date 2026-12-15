@@ -1184,8 +1184,9 @@ constexpr StringLiteral BackgroundConfig {
 
 constexpr StringLiteral GlowConfig {
     "glow:\n"
-    "    {comment} A soft glow around bright text. Brighter colors glow more: text at the profile's\n"
-    "    {comment} foreground brightness barely glows, bold-bright and saturated colors glow fully.\n"
+    "    {comment} A soft glow around bright text and colored backgrounds. Brighter colors glow more: text\n"
+    "    {comment} at the profile's foreground brightness barely glows, bold-bright and saturated colors\n"
+    "    {comment} glow fully. The default background never glows.\n"
     "    {comment} Only applied on dark color schemes.\n"
     "    enabled: {}\n"
     "    {comment} Strength of the glow, 0.0 (none) to 1.0.\n"
@@ -4076,7 +4077,7 @@ constexpr StringLiteral BackgroundWeb {
 };
 
 constexpr StringLiteral GlowWeb {
-    "section in the configuration file adds a soft glow around bright text.\n"
+    "section in the configuration file adds a soft glow around bright text and colored backgrounds.\n"
     "\n"
     "``` yaml\n"
     "profiles:\n"
@@ -4088,11 +4089,13 @@ constexpr StringLiteral GlowWeb {
     "      radius: 0.5\n"
     "```\n"
     "\n"
-    "The glow follows perceived brightness, not the color value alone: each glyph's glow is weighted by "
-    "how far its color stands above the scheme's own foreground, with saturated colors counted a little "
-    "brighter than their luma (as the eye sees them). Ordinary text therefore stays crisp while bright "
-    "and bold-bright colors bloom softly. It is computed at half resolution, kept below white by a "
-    "screen blend, and switched off on light color schemes, where a glow would only blur the text.\n"
+    "The glow follows perceived brightness, not the color value alone: each glyph's, and each colored "
+    "cell background's, glow is weighted by how far its color stands above the scheme's own foreground, "
+    "with saturated colors counted a little brighter than their luma (as the eye sees them). Ordinary "
+    "text therefore stays crisp while bright and bold-bright colors bloom softly, and so do bright "
+    "backgrounds (selections, status bars, the cursor); the default background never glows. It is "
+    "computed at half resolution, kept below white by a screen blend, and switched off on light color "
+    "schemes, where a glow would only blur the text.\n"
     "\n"
     "- `enabled`: turns the glow on.\n"
     "- `intensity`: strength of the glow, from 0.0 (none) to 1.0.\n"

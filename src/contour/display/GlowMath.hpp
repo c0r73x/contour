@@ -17,9 +17,11 @@
 
 /// The decisions behind the text glow, kept free of Qt and the RHI so they are unit-testable.
 ///
-/// The glow is a bloom restricted to glyphs: a bright pass renders each glyph's colour weighted by how
-/// much brighter it is than ordinary text, a separable Gaussian spreads it, and the result is screened
-/// over the frame. Three properties keep it from becoming a distraction, and each one lives here:
+/// The glow is a bloom over what the terminal coloured: a bright pass renders each glyph's and each
+/// coloured background's colour weighted by how much brighter it is than ordinary text, a separable
+/// Gaussian spreads it, and the result is screened over the frame. The default background never glows,
+/// as the ramp starts at or above it. Three properties keep it from becoming a distraction, and each one
+/// lives here:
 ///
 /// - **Relative, not absolute, brightness.** What glows is decided against the palette: a colour's
 ///   perceived brightness is measured from the default background, in units of how far the default
@@ -32,17 +34,30 @@
 /// - **Bounded output.** The composite applies an exposure curve, 1 - exp(-g·k), so a screen full of
 ///   bright text approaches a ceiling instead of washing out (exposure).
 ///
-/// glow_bright.frag and glow_composite.frag carry GLSL copies of perceivedBrightness and exposure; the
-/// constants they need arrive through their uniform blocks, so this header stays the one place to tune.
+/// glow_bright.frag, glow_bright_rect.frag and glow_composite.frag carry GLSL copies of perceivedBrightness
+/// and exposure; the constants they need arrive through their uniform blocks, so this header stays the one
+/// place to tune.
 namespace contour::display::glow
 {
 
-/// One glyph draw of the frame, as the text pass recorded it: what the bright pass replays.
-struct GlyphDraw
+/// Which of the terminal's passes a bright-pass draw replays. Each has its own vertex layout and so its own
+/// bright pipeline; images and colour emoji are not among them, as they carry their own colours.
+enum class GlowSource : std::uint8_t
 {
-    std::uint32_t firstVertex = 0;      ///< First vertex in the frame's text vertex buffer.
-    std::uint32_t vertexCount = 0;      ///< Number of vertices.
-    std::optional<ScissorRect> scissor; ///< The draw's item-relative inner scissor, if any.
+    Rect, ///< Filled rectangles: coloured cell backgrounds, the cursor, decorations.
+    Text, ///< Glyph quads sampling the atlas.
+};
+
+/// Number of GlowSource enumerators, for tables indexed by one.
+inline constexpr std::size_t GlowSourceCount = 2;
+
+/// One draw of the frame, as the rect or text pass recorded it: what the bright pass replays.
+struct GlowDraw
+{
+    GlowSource source = GlowSource::Text; ///< The pass whose vertex buffer the range indexes.
+    std::uint32_t firstVertex = 0;        ///< First vertex in that pass's frame vertex buffer.
+    std::uint32_t vertexCount = 0;        ///< Number of vertices.
+    std::optional<ScissorRect> scissor;   ///< The draw's item-relative inner scissor, if any.
 };
 
 /// A colour with components in [0, 1], as the shaders see vertex colours.

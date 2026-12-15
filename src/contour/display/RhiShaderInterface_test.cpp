@@ -37,6 +37,8 @@ constexpr auto Pipelines = std::array {
     PipelineStages { .name = "text", .vertex = "text.vert", .fragment = "text.frag" },
     PipelineStages { .name = "image", .vertex = "text.vert", .fragment = "image.frag" },
     PipelineStages { .name = "glow bright", .vertex = "text.vert", .fragment = "glow_bright.frag" },
+    PipelineStages {
+        .name = "glow bright rect", .vertex = "background.vert", .fragment = "glow_bright_rect.frag" },
     PipelineStages { .name = "glow blur", .vertex = "glow_fullscreen.vert", .fragment = "glow_blur.frag" },
     PipelineStages {
         .name = "glow composite", .vertex = "glow_composite.vert", .fragment = "glow_composite.frag" },

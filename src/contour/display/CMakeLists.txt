@@ -38,6 +38,7 @@ qt6_add_shaders(ContourTerminalDisplay "contour_rhi_shaders"
         shaders/text.frag
         shaders/image.frag
         shaders/glow_bright.frag
+        shaders/glow_bright_rect.frag
         shaders/glow_fullscreen.vert
         shaders/glow_blur.frag
         shaders/glow_composite.vert

@@ -9,8 +9,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <ranges>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace contour::display
@@ -22,7 +24,14 @@ namespace
 
     static_assert(rl::GlowBlurTapCount == glow::MaxBlurTaps, "glow_blur.frag's u_taps must hold every tap");
 
+    static_assert(rl::RectUniformTransformOffset == rl::TextUniformTransformOffset,
+                  "both bright pipelines take the transform at one offset");
+
+    QString const BackgroundVertexShaderPath =
+        QStringLiteral(":/contour/display/shaders/background.vert.qsb");
     QString const TextVertexShaderPath = QStringLiteral(":/contour/display/shaders/text.vert.qsb");
+    QString const BrightRectFragmentShaderPath =
+        QStringLiteral(":/contour/display/shaders/glow_bright_rect.frag.qsb");
     QString const BrightFragmentShaderPath = QStringLiteral(":/contour/display/shaders/glow_bright.frag.qsb");
     QString const FullscreenVertexShaderPath =
         QStringLiteral(":/contour/display/shaders/glow_fullscreen.vert.qsb");
@@ -31,6 +40,44 @@ namespace
         QStringLiteral(":/contour/display/shaders/glow_composite.vert.qsb");
     QString const CompositeFragmentShaderPath =
         QStringLiteral(":/contour/display/shaders/glow_composite.frag.qsb");
+
+    /// Whether a bright pipeline's fragment stage samples the glyph atlas.
+    enum class SamplesAtlas : uint8_t
+    {
+        No,  ///< Solid colour: the rect pass.
+        Yes, ///< Glyph coverage: the text pass. Its bindings follow the atlas.
+    };
+
+    /// What distinguishes the bright pipeline of one replayed pass from another's.
+    struct BrightSourceDesc
+    {
+        QString const* vertexShader = nullptr;   ///< The pass's own vertex stage.
+        QString const* fragmentShader = nullptr; ///< The glow's fragment stage for it.
+        quint32 uniformBlockSize = 0;            ///< Size of the vertex stage's block at binding 0.
+        quint32 vertexStride = 0;                ///< Bytes per vertex in the pass's buffer.
+        SamplesAtlas samplesAtlas = SamplesAtlas::No;
+        char const* debugName = "";
+    };
+
+    /// The bright pipelines, by glow::GlowSource.
+    std::array<BrightSourceDesc, glow::GlowSourceCount> const BrightSources {
+        BrightSourceDesc {
+            .vertexShader = &BackgroundVertexShaderPath,
+            .fragmentShader = &BrightRectFragmentShaderPath,
+            .uniformBlockSize = rl::RectUniformBlockSize,
+            .vertexStride = rl::RectVertexStride,
+            .samplesAtlas = SamplesAtlas::No,
+            .debugName = "bright rect",
+        },
+        BrightSourceDesc {
+            .vertexShader = &TextVertexShaderPath,
+            .fragmentShader = &BrightFragmentShaderPath,
+            .uniformBlockSize = rl::TextUniformBlockSize,
+            .vertexStride = rl::TextVertexStride,
+            .samplesAtlas = SamplesAtlas::Yes,
+            .debugName = "bright text",
+        },
+    };
 
     /// How a glow pipeline blends into its target.
     enum class GlowBlend : uint8_t
@@ -137,10 +184,12 @@ namespace
         return buffer;
     }
 
+    /// @param texture          The texture sampled at binding 1; null for none.
     /// @param fragmentUniforms A uniform block for the fragment stage alone, bound at
     ///                         rl::GlowBrightUniformBinding; null for none.
-    /// @return Bindings for a uniform block at 0 and a sampled texture at 1, or null (logged) on failure.
-    [[nodiscard]] QRhiResourcePtr<QRhiShaderResourceBindings> createSamplingSrb(
+    /// @return Bindings for a uniform block at 0, the texture at 1 and the fragment block, or null (logged)
+    ///         on failure.
+    [[nodiscard]] QRhiResourcePtr<QRhiShaderResourceBindings> createSrb(
         QRhi* rhi,
         QRhiBuffer* uniforms,
         QRhiTexture* texture,
@@ -152,9 +201,10 @@ namespace
                                                      QRhiShaderResourceBinding::VertexStage
                                                          | QRhiShaderResourceBinding::FragmentStage,
                                                      uniforms),
-            QRhiShaderResourceBinding::sampledTexture(
-                1, QRhiShaderResourceBinding::FragmentStage, texture, sampler),
         };
+        if (texture != nullptr)
+            bindings.push_back(QRhiShaderResourceBinding::sampledTexture(
+                1, QRhiShaderResourceBinding::FragmentStage, texture, sampler));
         if (fragmentUniforms != nullptr)
             bindings.push_back(QRhiShaderResourceBinding::uniformBuffer(
                 rl::GlowBrightUniformBinding, QRhiShaderResourceBinding::FragmentStage, fragmentUniforms));
@@ -275,34 +325,48 @@ bool RhiGlow::ensurePipelines(Frame const& frame)
 {
     auto* const rhi = frame.rhi;
 
-    // Bright pass: the text pipeline's vertex stage and layout, the glow's fragment stage. Its bindings
-    // name the atlas, which is replaced on every atlas resize.
-    if (!_bright.uniformBuffer)
-        _bright.uniformBuffer = createUniformBuffer(rhi, rl::TextUniformBlockSize);
+    // Bright passes: each replayed pass's own vertex stage and layout, the glow's fragment stage. The text
+    // pass's bindings name the atlas, which is replaced on every atlas resize.
     if (!_brightParameters)
         _brightParameters = createUniformBuffer(rhi, rl::GlowBrightUniformBlockSize);
-    if (!_bright.uniformBuffer || !_brightParameters)
+    if (!_brightParameters)
         return false;
-    if (!_bright.srb || _brightAtlas != frame.atlas)
+    for (auto const index: std::views::iota(std::size_t { 0 }, glow::GlowSourceCount))
     {
-        _bright.srb = createSamplingSrb(
-            rhi, _bright.uniformBuffer.get(), frame.atlas, frame.atlasSampler, _brightParameters.get());
-        _brightAtlas = _bright.srb ? frame.atlas : nullptr;
+        auto const& desc = BrightSources[index];
+        auto& bright = _bright[index];
+        auto const samplesAtlas = desc.samplesAtlas == SamplesAtlas::Yes;
+        if (!bright.uniformBuffer)
+            bright.uniformBuffer = createUniformBuffer(rhi, desc.uniformBlockSize);
+        if (!bright.uniformBuffer)
+            return false;
+        if (!bright.srb || (samplesAtlas && _brightAtlas != frame.atlas))
+        {
+            bright.srb = createSrb(rhi,
+                                   bright.uniformBuffer.get(),
+                                   samplesAtlas ? frame.atlas : nullptr,
+                                   frame.atlasSampler,
+                                   _brightParameters.get());
+            if (samplesAtlas)
+                _brightAtlas = bright.srb ? frame.atlas : nullptr;
+        }
+        if (!bright.srb)
+            return false;
+        if (!bright.pipeline)
+            bright.pipeline = createGlowPipeline(rhi,
+                                                 _targetRpDesc.get(),
+                                                 bright.srb.get(),
+                                                 GlowPipelineDesc {
+                                                     .vertexShader = desc.vertexShader,
+                                                     .fragmentShader = desc.fragmentShader,
+                                                     .blend = GlowBlend::Additive,
+                                                     .depth = GlowDepth::None,
+                                                     .inputLayout = frame.sources[index].layout,
+                                                     .debugName = desc.debugName,
+                                                 });
+        if (!bright.pipeline)
+            return false;
     }
-    if (!_bright.srb)
-        return false;
-    if (!_bright.pipeline)
-        _bright.pipeline = createGlowPipeline(rhi,
-                                              _targetRpDesc.get(),
-                                              _bright.srb.get(),
-                                              GlowPipelineDesc {
-                                                  .vertexShader = &TextVertexShaderPath,
-                                                  .fragmentShader = &BrightFragmentShaderPath,
-                                                  .blend = GlowBlend::Additive,
-                                                  .depth = GlowDepth::None,
-                                                  .inputLayout = frame.textLayout,
-                                                  .debugName = "bright",
-                                              });
 
     // Blur passes: target 0 -> target 1 horizontally, then back vertically.
     for (auto const pass: std::views::iota(0, 2))
@@ -312,8 +376,8 @@ bool RhiGlow::ensurePipelines(Frame const& frame)
         if (!_blurUniforms[pass])
             return false;
         if (!_blurSrbs[pass])
-            _blurSrbs[pass] = createSamplingSrb(
-                rhi, _blurUniforms[pass].get(), _targets[pass].texture.get(), _linearSampler.get());
+            _blurSrbs[pass] =
+                createSrb(rhi, _blurUniforms[pass].get(), _targets[pass].texture.get(), _linearSampler.get());
         if (!_blurSrbs[pass])
             return false;
     }
@@ -336,8 +400,8 @@ bool RhiGlow::ensurePipelines(Frame const& frame)
     if (!_composite.uniformBuffer)
         return false;
     if (!_composite.srb)
-        _composite.srb = createSamplingSrb(
-            rhi, _composite.uniformBuffer.get(), _targets[0].texture.get(), _linearSampler.get());
+        _composite.srb =
+            createSrb(rhi, _composite.uniformBuffer.get(), _targets[0].texture.get(), _linearSampler.get());
     if (!_composite.srb)
         return false;
     if (!_composite.pipeline || _compositeRpDesc != frame.sceneRpDesc)
@@ -356,7 +420,7 @@ bool RhiGlow::ensurePipelines(Frame const& frame)
         _compositeRpDesc = _composite.pipeline ? frame.sceneRpDesc : nullptr;
     }
 
-    return _bright.pipeline && _blurPipeline && _composite.pipeline;
+    return _blurPipeline && _composite.pipeline;
 }
 
 void RhiGlow::uploadBlurUniforms(QRhiResourceUpdateBatch* updates)
@@ -394,9 +458,8 @@ void RhiGlow::uploadBlurUniforms(QRhiResourceUpdateBatch* updates)
 void RhiGlow::record(Frame const& frame)
 {
     _hasComposite = false;
-    if (!isActive() || frame.glyphs.empty() || frame.rhi == nullptr || frame.commandBuffer == nullptr
-        || frame.sceneRpDesc == nullptr || frame.textVertices == nullptr || frame.atlas == nullptr
-        || frame.itemPixelSize.isEmpty())
+    if (!isActive() || frame.draws.empty() || frame.rhi == nullptr || frame.commandBuffer == nullptr
+        || frame.sceneRpDesc == nullptr || frame.atlas == nullptr || frame.itemPixelSize.isEmpty())
         return;
 
     if (!ensureTargets(frame.rhi, frame.itemPixelSize) || !ensurePipelines(frame))
@@ -405,14 +468,15 @@ void RhiGlow::record(Frame const& frame)
     auto* const cb = frame.commandBuffer;
     auto* const updates = frame.rhi->nextResourceUpdateBatch();
 
-    // Bright pass: the text pass's own transform, over a target whose texel is DownsampleFactor pixels.
+    // Bright pass: the terminal's own transform, over a target whose texel is DownsampleFactor pixels.
     auto const coveredWidth = static_cast<float>(_targetSize.width() * glow::DownsampleFactor);
     auto const coveredHeight = static_cast<float>(_targetSize.height() * glow::DownsampleFactor);
     auto projection = frame.rhi->clipSpaceCorrMatrix();
     projection.ortho(0.0f, coveredWidth, coveredHeight, 0.0f, -1.0f, 1.0f);
     auto const brightMvp = projection * frame.modelMatrix;
-    updates->updateDynamicBuffer(
-        _bright.uniformBuffer.get(), rl::TextUniformTransformOffset, rl::Mat4Size, brightMvp.constData());
+    for (auto const& bright: _bright)
+        updates->updateDynamicBuffer(
+            bright.uniformBuffer.get(), rl::TextUniformTransformOffset, rl::Mat4Size, brightMvp.constData());
     auto const ramp = glow::brightPassRamp(_foreground, _background, _settings.threshold);
     auto const rampData = std::array { ramp.low, ramp.high, glow::ChromaWeight, 0.0f };
     updates->updateDynamicBuffer(
@@ -454,21 +518,31 @@ void RhiGlow::record(Frame const& frame)
         0.0f, 0.0f, static_cast<float>(_targetSize.width()), static_cast<float>(_targetSize.height()));
     auto const fullScissor = QRhiScissor(0, 0, _targetSize.width(), _targetSize.height());
 
-    // Bright pass.
+    // Bright pass: additive, so the order of rect and text draws does not matter, only which pipeline
+    // each needs.
     cb->beginPass(_targets[0].renderTarget.get(), QColor(0, 0, 0, 0), { 1.0f, 0 }, updates);
-    cb->setGraphicsPipeline(_bright.pipeline.get());
-    cb->setViewport(fullViewport);
-    cb->setShaderResources(_bright.srb.get());
-    for (auto const& glyph: frame.glyphs)
+    auto bound = std::optional<glow::GlowSource> {};
+    for (auto const& draw: frame.draws)
     {
-        cb->setScissor(glyph.scissor
-                           ? toRhiScissor(glow::downsampledScissor(
-                                 *glyph.scissor, frame.itemPixelSize.height(), _targetSize.height()))
-                           : fullScissor);
+        auto const index = std::to_underlying(draw.source);
+        auto* const vertices = frame.sources[index].vertices;
+        if (vertices == nullptr)
+            continue;
+        if (bound != draw.source)
+        {
+            // Binding a pipeline resets the dynamic state, so the viewport and bindings follow it.
+            cb->setGraphicsPipeline(_bright[index].pipeline.get());
+            cb->setViewport(fullViewport);
+            cb->setShaderResources(_bright[index].srb.get());
+            bound = draw.source;
+        }
+        cb->setScissor(draw.scissor ? toRhiScissor(glow::downsampledScissor(
+                                          *draw.scissor, frame.itemPixelSize.height(), _targetSize.height()))
+                                    : fullScissor);
         auto const input =
-            QRhiCommandBuffer::VertexInput(frame.textVertices, glyph.firstVertex * rl::TextVertexStride);
+            QRhiCommandBuffer::VertexInput(vertices, draw.firstVertex * BrightSources[index].vertexStride);
         cb->setVertexInput(0, 1, &input);
-        cb->draw(glyph.vertexCount);
+        cb->draw(draw.vertexCount);
     }
     cb->endPass();
 

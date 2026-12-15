@@ -4,8 +4,8 @@
 namespace contour::config
 {
 
-/// Text glow: a soft bloom around bright glyphs, scaled by how much brighter each glyph is than the
-/// profile's own foreground. Only shown on dark color schemes.
+/// Glow: a soft bloom around bright glyphs and coloured cell backgrounds, scaled by how much brighter each
+/// is than the profile's own foreground. Only shown on dark color schemes.
 struct GlowConfig
 {
     bool enabled { false };    ///< Whether bright text glows at all.

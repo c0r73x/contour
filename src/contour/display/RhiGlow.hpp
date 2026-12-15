@@ -15,18 +15,26 @@
 namespace contour::display
 {
 
-/// The text glow's GPU half (the decisions live in GlowMath.hpp).
+/// The glow's GPU half (the decisions live in GlowMath.hpp).
 ///
 /// Three offscreen passes run in prepare(), before the scene graph opens its render pass: the bright pass
-/// replays the frame's glyph quads into a half-resolution target, keeping only what is brighter than
-/// ordinary text, and two blur passes spread that horizontally then vertically. The composite then draws
-/// the blurred glow over the terminal inside the scene graph's pass, screen-blended.
+/// replays the frame's glyph quads and filled rectangles (coloured backgrounds) into a half-resolution
+/// target, keeping only what is brighter than ordinary text, and two blur passes spread that horizontally
+/// then vertically. The composite then draws the blurred glow over the terminal inside the scene graph's
+/// pass, screen-blended.
 ///
 /// Settings and the palette reference are reconfigured live (a config reload, a theme switch, OSC 10/11),
 /// which is why they have setters: the object is two states of one glow, not two glows.
 class RhiGlow
 {
   public:
+    /// One of the terminal's passes, as the bright pass replays it.
+    struct Source
+    {
+        QRhiBuffer* vertices = nullptr;                ///< The pass's uploaded vertices for this frame.
+        QRhiVertexInputLayout const* layout = nullptr; ///< The pass's vertex input layout.
+    };
+
     /// What the offscreen passes need from the frame the renderer just staged.
     struct Frame
     {
@@ -36,11 +44,10 @@ class RhiGlow
         QSize itemPixelSize;                               ///< The item's extent in device pixels.
         QMatrix4x4 modelMatrix;                            ///< The renderer's model matrix.
         QMatrix4x4 itemToClip;                             ///< The scene pass's item-local -> clip transform.
-        QRhiBuffer* textVertices = nullptr;                ///< The frame's uploaded text vertices.
         QRhiTexture* atlas = nullptr;                      ///< The glyph atlas.
         QRhiSampler* atlasSampler = nullptr;               ///< The atlas's sampler.
-        QRhiVertexInputLayout const* textLayout = nullptr; ///< The text pass's vertex input layout.
-        std::span<glow::GlyphDraw const> glyphs;           ///< The frame's glyph draws, in order.
+        std::array<Source, glow::GlowSourceCount> sources; ///< The replayed passes, by glow::GlowSource.
+        std::span<glow::GlowDraw const> draws;             ///< The frame's rect and text draws, in order.
     };
 
     /// @param settings The profile's glow settings.
@@ -110,9 +117,11 @@ class RhiGlow
     QRhiResourcePtr<QRhiRenderPassDescriptor> _targetRpDesc; ///< Shared by both targets (same format).
     QRhiResourcePtr<QRhiSampler> _linearSampler; ///< Bilinear, clamped: the blur's linear-sampling taps.
 
-    RhiPipeline _bright;                           ///< text.vert + glow_bright.frag, additive.
-    QRhiResourcePtr<QRhiBuffer> _brightParameters; ///< glow_bright.frag's own block (ramp, atlas texel).
-    QRhiTexture* _brightAtlas = nullptr;           ///< The atlas _bright.srb was built against.
+    /// The bright pipelines, by glow::GlowSource: background.vert + glow_bright_rect.frag for the rect pass,
+    /// text.vert + glow_bright.frag for the text pass. Both additive, into the same target.
+    std::array<RhiPipeline, glow::GlowSourceCount> _bright;
+    QRhiResourcePtr<QRhiBuffer> _brightParameters; ///< The bright fragment stages' block (ramp, atlas texel).
+    QRhiTexture* _brightAtlas = nullptr; ///< The atlas the text bright pipeline's srb was built against.
     QRhiResourcePtr<QRhiGraphicsPipeline> _blurPipeline; ///< glow_fullscreen.vert + glow_blur.frag.
     std::array<QRhiResourcePtr<QRhiShaderResourceBindings>, 2>
         _blurSrbs;                                            ///< [0] reads target 0, [1] target 1.

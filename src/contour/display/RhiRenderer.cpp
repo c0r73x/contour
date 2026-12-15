@@ -1685,18 +1685,20 @@ void RhiRenderer::recordGlowPass(QRhi* rhi, QRhiCommandBuffer* cb)
     if (!_glow->isActive() || !pipelinesReady() || _renderPassDescriptor == nullptr)
         return;
 
-    // The bright pass replays the text pass's glyph draws only: images and colour emoji carry their own
-    // colours, and the rect pass (backgrounds, cursor, decorations) is not text.
-    _glowGlyphs.clear();
+    // The bright pass replays the rect pass (coloured backgrounds, cursor, decorations) and the text pass;
+    // images carry their own colours and are left out.
+    _glowDraws.clear();
     for (auto const& item: _frameDrawItems)
-        if (item.pass == FramePass::Text)
-            _glowGlyphs.push_back(glow::GlyphDraw {
+        if (auto const source = glowSourceOf(item.pass))
+            _glowDraws.push_back(glow::GlowDraw {
+                .source = *source,
                 .firstVertex = item.firstVertex,
                 .vertexCount = item.vertexCount,
                 .scissor = item.scissor,
             });
 
-    // The text pipeline's own layout; it depends on no QRhi, so one copy serves every renderer.
+    // The passes' own layouts; they depend on no QRhi, so one copy serves every renderer.
+    static auto const rectLayout = vertexInputLayout(RectVertexStride, rectVertexAttributes());
     static auto const textLayout = vertexInputLayout(TextVertexStride, textVertexAttributes());
 
     _glow->record(RhiGlow::Frame {
@@ -1706,11 +1708,13 @@ void RhiRenderer::recordGlowPass(QRhi* rhi, QRhiCommandBuffer* cb)
         .itemPixelSize = QSize(unbox<int>(_renderTargetSize.width), unbox<int>(_renderTargetSize.height)),
         .modelMatrix = _modelMatrix,
         .itemToClip = _projectionMatrix,
-        .textVertices = _textPipeline.vertexBuffer.get(),
         .atlas = _atlasTexture.get(),
         .atlasSampler = _atlasSampler.get(),
-        .textLayout = &textLayout,
-        .glyphs = _glowGlyphs,
+        .sources = {
+            RhiGlow::Source { .vertices = _rectPipeline.vertexBuffer.get(), .layout = &rectLayout },
+            RhiGlow::Source { .vertices = _textPipeline.vertexBuffer.get(), .layout = &textLayout },
+        },
+        .draws = _glowDraws,
     });
 }
 
