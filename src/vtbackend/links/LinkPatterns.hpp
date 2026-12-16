@@ -79,6 +79,10 @@ struct LinkPattern
     std::regex regex;
     /// What a match opens, for a user pattern with `url:`; absent opens the match as printed.
     std::optional<LinkUrlTemplate> urlTemplate {};
+    /// Text every match holds one of, so that a line holding none is skipped without running the regex (a
+    /// regex search costs far more than a substring search). Empty when nothing is known: the regex always
+    /// runs. Only a built-in's own regex has them; a configured regex drops them.
+    std::vector<std::string_view> literals {};
 };
 
 /// The one pattern table: the built-ins merged with a profile's `hint_patterns`, compiled once and shared by

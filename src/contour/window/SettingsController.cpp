@@ -3626,8 +3626,11 @@ QVariantMap SettingsController::previewLinkPattern(QVariantMap const& row, QStri
         auto const patternIndex = static_cast<std::size_t>(pattern - table.patterns().data());
         auto const clickable = pattern->activation == vtbackend::LinkActivation::Clickable;
         auto anyRefused = false;
-        for (auto const& candidate: vtbackend::findLinks(
-                 scan, table, vtbackend::PatternSelection::All, vtbackend::LinkOverlap::Keep))
+        for (auto const& candidate: vtbackend::findLinks(scan,
+                                                         table,
+                                                         vtbackend::PatternSelection::All,
+                                                         vtbackend::LinkOverlap::Keep,
+                                                         vtbackend::PathPatterns::Included))
             if (candidate.patternIndex == patternIndex)
             {
                 // A match the terminal would not make a link (§7.6), shown as such, as it underlines nothing.

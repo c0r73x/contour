@@ -31,19 +31,28 @@ enum class LinkOverlap : uint8_t
     Merge,
 };
 
+/// Whether the path patterns (LinkKind::Path) take part in a scan.
+enum class PathPatterns : uint8_t
+{
+    Excluded = 0, ///< A screen that detects no file paths, which would drop every match of them unread.
+    Included,     ///< Every scan that keeps paths: hint mode, click, a screen detecting file paths.
+};
+
 /// Every match of @p patterns in @p text, spanned, trimmed and located as §4.3 says, and mapped to cells.
 /// Pure: no lock, no I/O.
 /// @param text One logical line.
 /// @param patterns The table.
 /// @param selection Which of its patterns take part.
 /// @param overlap What to do with overlapping matches.
+/// @param paths Whether the path patterns run.
 /// @return The candidates. With LinkOverlap::Keep, in pattern order and then position within a pattern
 ///         (unsorted); with LinkOverlap::Merge, sorted by earliest start, then longest, then a match that
 ///         is no path, then table order, the overlapped ones dropped.
 [[nodiscard]] std::vector<LinkCandidate> findLinks(ScanText const& text,
                                                    LinkPatterns const& patterns,
                                                    PatternSelection selection,
-                                                   LinkOverlap overlap);
+                                                   LinkOverlap overlap,
+                                                   PathPatterns paths);
 
 /// How much of a built-in match is the link: trailing punctuation is dropped, working backwards. A closing
 /// bracket goes when unbalanced within the match; any other P* character goes unless it is one of `/&-*_`.

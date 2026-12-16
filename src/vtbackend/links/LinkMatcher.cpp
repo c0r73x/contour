@@ -176,6 +176,15 @@ namespace
 
     /// Where a candidate ranks among others of the same span: a path is one only once its file is found, so
     /// every other pattern's match there goes first -- `ABC-123` is a ticket before it is a bare file name.
+    /// Whether @p pattern could match @p subject: false only when it names literals and @p subject holds
+    /// none.
+    [[nodiscard]] bool mayMatch(LinkPattern const& pattern, std::string_view subject) noexcept
+    {
+        return pattern.literals.empty()
+               || std::ranges::any_of(pattern.literals,
+                                      [&](std::string_view literal) { return subject.contains(literal); });
+    }
+
     [[nodiscard]] constexpr int spanRank(LinkKind kind) noexcept
     {
         return kind == LinkKind::Path ? 1 : 0;
@@ -222,7 +231,8 @@ std::size_t trimmedLength(std::string_view span) noexcept
 std::vector<LinkCandidate> findLinks(ScanText const& text,
                                      LinkPatterns const& patterns,
                                      PatternSelection selection,
-                                     LinkOverlap overlap)
+                                     LinkOverlap overlap,
+                                     PathPatterns paths)
 {
     auto candidates = std::vector<LinkCandidate> {};
     auto const subject = text.text();
@@ -230,6 +240,10 @@ std::vector<LinkCandidate> findLinks(ScanText const& text,
     {
         auto const& pattern = patterns.patterns()[index];
         if (selection == PatternSelection::ClickableOnly && pattern.activation != LinkActivation::Clickable)
+            continue;
+        if (paths == PathPatterns::Excluded && pattern.kind == LinkKind::Path)
+            continue;
+        if (!mayMatch(pattern, subject))
             continue;
         try
         {

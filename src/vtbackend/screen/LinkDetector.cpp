@@ -178,9 +178,13 @@ LinkDetector::LineResult LinkDetector::matchLine(State const& state,
 {
     auto result = LineResult { .scanned = line.scanned, .links = {}, .paths = {} };
     auto const firstLine = line.rows.front().line;
+    // A screen that keeps no paths runs no path pattern: on the alternate screen, where a full-screen program
+    // redraws most lines every frame, that one finds a candidate in nearly every word.
+    auto const paths =
+        screen.detects(LinkCategory::FilePath) ? PathPatterns::Included : PathPatterns::Excluded;
     for (auto const& text: joinLogicalLines(line.rows, line.continuesBelow, state.maxScanCells))
         for (auto& candidate:
-             findLinks(text, *state.patterns, PatternSelection::ClickableOnly, LinkOverlap::Merge))
+             findLinks(text, *state.patterns, PatternSelection::ClickableOnly, LinkOverlap::Merge, paths))
         {
             // Dropped before it is classified: a path this screen does not detect is never probed.
             if (!screen.detects(linkCategoryOf(candidate.kind, candidate.target)))

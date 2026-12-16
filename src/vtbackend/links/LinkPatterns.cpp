@@ -21,22 +21,24 @@ namespace
         LinkKind kind;
         LinkActivation activation;
         std::string_view regex;
+        /// LinkPattern::literals: text every match of #regex holds one of; empty entries are unused.
+        std::array<std::string_view, 2> literals {};
     };
 
     // clang-format off
     constexpr auto BuiltinPatterns = std::array {
         BuiltinPattern { "url", LinkKind::Url, LinkActivation::Clickable,
-                         R"re(\b(?:(?:https?|ftp|file)://|mailto:)[^\s<>"'`]+)re" },
+                         R"re(\b(?:(?:https?|ftp|file)://|mailto:)[^\s<>"'`]+)re", { "://", "mailto:" } },
         // Delimiter-anchored (linear on long word runs, §2.3); the span is group 1, the location groups 2-5.
         BuiltinPattern { "filepath", LinkKind::Path, LinkActivation::Clickable,
                          R"re((?:^|[\s"'`(<\[{=:,])((?:[A-Za-z]:[\\/]|~?[\\/]|\.{1,2}[\\/])?[\w.~-]+(?:[\\/][\w.~-]+)*[\\/]?)(?::(\d+)(?::(\d+))?|\((\d+)(?:,(\d+))?\))?)re" },
         BuiltinPattern { "githash", LinkKind::Custom, LinkActivation::HintOnly, R"re(\b[0-9a-f]{7,40}\b)re" },
         BuiltinPattern { "ipv4", LinkKind::Custom, LinkActivation::HintOnly,
-                         R"re(\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d+)?\b)re" },
+                         R"re(\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d+)?\b)re", { "." } },
         // The full form takes no `:` after it, so no later alternative matches longer from where it starts:
         // libstdc++'s breadth-first executor takes the longest alternative, ECMAScript the first.
         BuiltinPattern { "ipv6", LinkKind::Custom, LinkActivation::HintOnly,
-                         R"re((?:\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){7}\b(?!:)|\b(?:[0-9a-fA-F]{1,4}:)*[0-9a-fA-F]{1,4}::(?:[0-9a-fA-F]{1,4}:)*[0-9a-fA-F]{1,4}\b|::(?:[0-9a-fA-F]{1,4}:)*[0-9a-fA-F]{1,4}\b|\b(?:[0-9a-fA-F]{1,4}:)+:(?![0-9a-fA-F:])))re" },
+                         R"re((?:\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){7}\b(?!:)|\b(?:[0-9a-fA-F]{1,4}:)*[0-9a-fA-F]{1,4}::(?:[0-9a-fA-F]{1,4}:)*[0-9a-fA-F]{1,4}\b|::(?:[0-9a-fA-F]{1,4}:)*[0-9a-fA-F]{1,4}\b|\b(?:[0-9a-fA-F]{1,4}:)+:(?![0-9a-fA-F:])))re", { ":" } },
     };
     // clang-format on
 
@@ -58,6 +60,7 @@ namespace
         LinkActivation activation;
         std::string source;
         std::optional<std::string> urlTemplate {}; ///< As configured; checked once the regex compiled.
+        std::vector<std::string_view> literals {}; ///< The built-in's; dropped with its regex.
     };
 
     /// What a draft's `url:` becomes, or the problem that disables or warns about it.
@@ -168,10 +171,13 @@ LinkPatterns LinkPatterns::compile(std::span<LinkPatternSpec const> entries)
 {
     auto drafts = std::vector<Draft> {};
     for (auto const& builtin: BuiltinPatterns)
-        drafts.push_back(Draft { .name = std::string { builtin.name },
-                                 .kind = builtin.kind,
-                                 .activation = builtin.activation,
-                                 .source = std::string { builtin.regex } });
+        drafts.push_back(Draft {
+            .name = std::string { builtin.name },
+            .kind = builtin.kind,
+            .activation = builtin.activation,
+            .source = std::string { builtin.regex },
+            .literals = builtin.literals | std::views::filter([](auto literal) { return !literal.empty(); })
+                        | std::ranges::to<std::vector>() });
 
     auto table = LinkPatterns {};
     auto unknownNames = std::vector<LinkPatternDiagnostic> {};
@@ -181,7 +187,10 @@ LinkPatterns LinkPatterns::compile(std::span<LinkPatternSpec const> entries)
         if (existing != drafts.end())
         {
             if (entry.regex)
+            {
                 existing->source = *entry.regex;
+                existing->literals.clear();
+            }
             if (entry.activation)
                 existing->activation = *entry.activation;
             if (entry.urlTemplate)
@@ -259,7 +268,8 @@ LinkPatterns LinkPatterns::compile(std::span<LinkPatternSpec const> entries)
                                                 .activation = draft.activation,
                                                 .source = std::move(draft.source),
                                                 .regex = std::move(regex),
-                                                .urlTemplate = std::move(compiled.urlTemplate) });
+                                                .urlTemplate = std::move(compiled.urlTemplate),
+                                                .literals = std::move(draft.literals) });
     }
     std::ranges::move(unknownNames, std::back_inserter(table._diagnostics));
     return table;

@@ -6226,8 +6226,11 @@ LinkLookup Terminal::lookUpLinkAt(CellLocation gridPosition) const
     auto const scan = scanLogicalLineAt(gridPosition);
     if (!scan)
         return lookup;
-    auto const candidates =
-        findLinks(scan->text, *_settings.linkPatterns, PatternSelection::ClickableOnly, LinkOverlap::Merge);
+    auto const candidates = findLinks(scan->text,
+                                      *_settings.linkPatterns,
+                                      PatternSelection::ClickableOnly,
+                                      LinkOverlap::Merge,
+                                      PathPatterns::Included);
     // What detection would not find on this page is no link here either.
     auto const screen = _settings.linkDetection.forPage(_displayedPage);
     auto const candidate = std::ranges::find_if(candidates, [&](LinkCandidate const& found) {

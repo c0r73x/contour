@@ -52,7 +52,8 @@ void HintModeHandler::rescanLines(HintScanArea const& area)
     };
     for (auto const& logical: joinLogicalLines(area.rows, area.continuesBelow, MaxScanCells))
     {
-        for (auto const& candidate: findLinks(logical, table, PatternSelection::All, LinkOverlap::Keep))
+        for (auto const& candidate:
+             findLinks(logical, table, PatternSelection::All, LinkOverlap::Keep, PathPatterns::Included))
         {
             if (!taking(candidate))
                 continue;

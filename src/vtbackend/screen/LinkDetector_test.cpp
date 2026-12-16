@@ -569,7 +569,10 @@ constexpr auto LongLines = std::array {
     auto const rows = std::array { makePlainScanRow(line) };
     auto count = std::size_t { 0 };
     for (auto const& text: joinLogicalLines(rows, LineContinuation::No, MaxScanCells))
-        count += findLinks(text, patterns, PatternSelection::ClickableOnly, LinkOverlap::Merge).size();
+        count +=
+            findLinks(
+                text, patterns, PatternSelection::ClickableOnly, LinkOverlap::Merge, PathPatterns::Included)
+                .size();
     return count;
 }
 } // namespace

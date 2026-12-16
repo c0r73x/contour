@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -23,8 +24,11 @@ ScanText plain(std::string_view text)
 
 std::vector<LinkCandidate> clickable(std::string_view text)
 {
-    return findLinks(
-        plain(text), *LinkPatterns::builtins(), PatternSelection::ClickableOnly, LinkOverlap::Merge);
+    return findLinks(plain(text),
+                     *LinkPatterns::builtins(),
+                     PatternSelection::ClickableOnly,
+                     LinkOverlap::Merge,
+                     PathPatterns::Included);
 }
 
 struct Expected
@@ -124,7 +128,8 @@ TEST_CASE("LinkMatcher.mergeKeepsTheEarliestLongest", "[links]")
     auto const kept = findLinks(plain("https://x.y/?f=a/b"),
                                 *LinkPatterns::builtins(),
                                 PatternSelection::ClickableOnly,
-                                LinkOverlap::Keep);
+                                LinkOverlap::Keep,
+                                PathPatterns::Included);
     REQUIRE(kept.size() == 3);
     // Unsorted: pattern order first (the URL), then position within a pattern.
     CHECK(kept[0].kind == LinkKind::Url);
@@ -137,8 +142,11 @@ TEST_CASE("LinkMatcher.hintOnlyPatternsNeedAllSelection", "[links]")
     CHECK(clickable("deadbeef12").empty() == false); // a bare name is still a path candidate
     CHECK(std::ranges::none_of(clickable("deadbeef12"),
                                [](LinkCandidate const& c) { return c.kind == LinkKind::Custom; }));
-    auto const all =
-        findLinks(plain("deadbeef12"), *LinkPatterns::builtins(), PatternSelection::All, LinkOverlap::Keep);
+    auto const all = findLinks(plain("deadbeef12"),
+                               *LinkPatterns::builtins(),
+                               PatternSelection::All,
+                               LinkOverlap::Keep,
+                               PathPatterns::Included);
     CHECK(std::ranges::any_of(all, [](LinkCandidate const& c) { return c.kind == LinkKind::Custom; }));
 }
 
@@ -150,7 +158,8 @@ TEST_CASE("LinkMatcher.emptyMatchesNeitherLoopNorReport", "[links]")
         .name = "maybe-x", .regex = "x*", .activation = LinkActivation::HintOnly } };
     auto const table = LinkPatterns::compile(entries);
     REQUIRE(table.find("maybe-x") != nullptr);
-    auto const found = findLinks(plain("ab xx c"), table, PatternSelection::All, LinkOverlap::Keep);
+    auto const found =
+        findLinks(plain("ab xx c"), table, PatternSelection::All, LinkOverlap::Keep, PathPatterns::Included);
     auto const mine = std::ranges::count_if(
         found, [](LinkCandidate const& c) { return c.kind == LinkKind::Custom && c.text == "xx"; });
     CHECK(mine == 1);
@@ -165,8 +174,11 @@ TEST_CASE("LinkMatcher.customPatternOpensItsTemplate", "[links]")
                                        .activation = LinkActivation::Clickable,
                                        .urlTemplate = "https://jira.example.com/browse/{0}" } };
     auto const table = LinkPatterns::compile(entries);
-    auto const found =
-        findLinks(plain("fixed in ABC-123."), table, PatternSelection::ClickableOnly, LinkOverlap::Merge);
+    auto const found = findLinks(plain("fixed in ABC-123."),
+                                 table,
+                                 PatternSelection::ClickableOnly,
+                                 LinkOverlap::Merge,
+                                 PathPatterns::Included);
     auto const jira = std::ranges::find(found, LinkKind::Custom, &LinkCandidate::kind);
     REQUIRE(jira != found.end());
     CHECK(jira->text == "ABC-123");
@@ -181,8 +193,11 @@ TEST_CASE("LinkMatcher.aTemplateReadsGroupsFromThePrintedText", "[links]")
                                                         .activation = LinkActivation::Clickable,
                                                         .urlTemplate = "https://t/{1}?at={2}" } };
     auto const table = LinkPatterns::compile(entries);
-    auto const found =
-        findLinks(plain("see #ä12@main and #x9"), table, PatternSelection::All, LinkOverlap::Keep);
+    auto const found = findLinks(plain("see #ä12@main and #x9"),
+                                 table,
+                                 PatternSelection::All,
+                                 LinkOverlap::Keep,
+                                 PathPatterns::Included);
     auto const custom = [&](std::string_view text) {
         return std::ranges::find(found, text, &LinkCandidate::text);
     };
@@ -198,8 +213,11 @@ TEST_CASE("LinkMatcher.aCustomMatchGoesBeforeABareFileNameOfTheSameSpan", "[link
                                                         .regex = R"(\bTKT-\d+\b)",
                                                         .activation = LinkActivation::Clickable,
                                                         .urlTemplate = "https://t/{0}" } };
-    auto const found = findLinks(
-        plain("TKT-7"), LinkPatterns::compile(entries), PatternSelection::ClickableOnly, LinkOverlap::Merge);
+    auto const found = findLinks(plain("TKT-7"),
+                                 LinkPatterns::compile(entries),
+                                 PatternSelection::ClickableOnly,
+                                 LinkOverlap::Merge,
+                                 PathPatterns::Included);
     REQUIRE(found.size() == 1);
     CHECK(found[0].kind == LinkKind::Custom);
     CHECK(found[0].target == "https://t/TKT-7");
@@ -214,7 +232,8 @@ TEST_CASE("LinkMatcher.aUrlWinsOverACustomMatchInsideIt", "[links]")
     auto const found = findLinks(plain("https://jira.example.com/browse/ABC-123"),
                                  LinkPatterns::compile(entries),
                                  PatternSelection::ClickableOnly,
-                                 LinkOverlap::Merge);
+                                 LinkOverlap::Merge,
+                                 PathPatterns::Included);
     REQUIRE(found.size() == 1);
     CHECK(found[0].kind == LinkKind::Url);
 }
@@ -223,8 +242,11 @@ TEST_CASE("LinkMatcher.matchTouchingAClippedEdgeIsDropped", "[links]")
 {
     auto rows = std::vector<ScanRow> { makePlainScanRow("https://x.y/long") };
     auto const clipped = ScanText { rows, ScanClip { .front = ScanEdge::Whole, .back = ScanEdge::Clipped } };
-    auto const found =
-        findLinks(clipped, *LinkPatterns::builtins(), PatternSelection::ClickableOnly, LinkOverlap::Merge);
+    auto const found = findLinks(clipped,
+                                 *LinkPatterns::builtins(),
+                                 PatternSelection::ClickableOnly,
+                                 LinkOverlap::Merge,
+                                 PathPatterns::Included);
     CHECK(std::ranges::none_of(found, [](LinkCandidate const& c) { return c.kind == LinkKind::Url; }));
 }
 
@@ -237,8 +259,11 @@ TEST_CASE("LinkMatcher.wideAndClusterCellsMapToTheirColumns", "[links]")
     auto rows = std::vector<ScanRow> { makeScanRow(
         mock.terminal.primaryScreen().grid().lineAt(LineOffset(0)), LineOffset(0), LineContinuation::No) };
     auto const text = ScanText { rows, ScanClip {} };
-    auto const found =
-        findLinks(text, *LinkPatterns::builtins(), PatternSelection::ClickableOnly, LinkOverlap::Merge);
+    auto const found = findLinks(text,
+                                 *LinkPatterns::builtins(),
+                                 PatternSelection::ClickableOnly,
+                                 LinkOverlap::Merge,
+                                 PathPatterns::Included);
     auto const url = std::ranges::find(found, LinkKind::Url, &LinkCandidate::kind);
     REQUIRE(url != found.end());
     CHECK(url->target == "https://例え.jp/パス");
@@ -254,7 +279,8 @@ TEST_CASE("LinkMatcher.aPlainRowEndsAUrlWhereTheGridRowDoes", "[links]")
     auto const found = findLinks(plain("https://例え.jp/パス。次へ"),
                                  *LinkPatterns::builtins(),
                                  PatternSelection::ClickableOnly,
-                                 LinkOverlap::Merge);
+                                 LinkOverlap::Merge,
+                                 PathPatterns::Included);
     auto const url = std::ranges::find(found, LinkKind::Url, &LinkCandidate::kind);
     REQUIRE(url != found.end());
     CHECK(url->target == "https://例え.jp/パス");
@@ -274,8 +300,11 @@ TEST_CASE("LinkMatcher.printedTextMayChooseOnlyABuiltInUrlScheme", "[links]")
     };
     auto const linksOf = [](LinkPatterns const& patterns, std::string_view text) {
         auto targets = std::vector<std::string> {};
-        for (auto const& candidate:
-             findLinks(plain(text), patterns, PatternSelection::ClickableOnly, LinkOverlap::Keep))
+        for (auto const& candidate: findLinks(plain(text),
+                                              patterns,
+                                              PatternSelection::ClickableOnly,
+                                              LinkOverlap::Keep,
+                                              PathPatterns::Included))
             if (candidate.kind == LinkKind::Custom)
                 targets.push_back(candidate.target);
         return targets;
@@ -307,8 +336,11 @@ TEST_CASE("LinkMatcher.printedTextMayChooseOnlyABuiltInUrlScheme", "[links]")
 
     SECTION("hint mode still offers what it may not open, to copy")
     {
-        auto const found = findLinks(
-            plain("smb://evil/x.pdf"), docs(std::nullopt), PatternSelection::All, LinkOverlap::Keep);
+        auto const found = findLinks(plain("smb://evil/x.pdf"),
+                                     docs(std::nullopt),
+                                     PatternSelection::All,
+                                     LinkOverlap::Keep,
+                                     PathPatterns::Included);
         CHECK(std::ranges::count(found, LinkKind::Custom, &LinkCandidate::kind) == 1);
     }
 }
@@ -323,8 +355,11 @@ TEST_CASE("LinkMatcher.matchEndsOnAWideCharactersSecondColumn", "[links]")
     auto rows = std::vector<ScanRow> { makeScanRow(
         mock.terminal.primaryScreen().grid().lineAt(LineOffset(0)), LineOffset(0), LineContinuation::No) };
     auto const text = ScanText { rows, ScanClip {} };
-    auto const found =
-        findLinks(text, *LinkPatterns::builtins(), PatternSelection::ClickableOnly, LinkOverlap::Merge);
+    auto const found = findLinks(text,
+                                 *LinkPatterns::builtins(),
+                                 PatternSelection::ClickableOnly,
+                                 LinkOverlap::Merge,
+                                 PathPatterns::Included);
     auto const url = std::ranges::find(found, LinkKind::Url, &LinkCandidate::kind);
     REQUIRE(url != found.end());
     CHECK(url->target == "https://x.y/パス");
@@ -338,8 +373,11 @@ TEST_CASE("LinkMatcher.urlWrappedAcrossRows", "[links]")
     auto rows = std::vector<ScanRow> { makePlainScanRow("go https://x.y", LineOffset(0)),
                                        makePlainScanRow("/rest more", LineOffset(1), LineContinuation::Yes) };
     auto const text = ScanText { rows, ScanClip {} };
-    auto const found =
-        findLinks(text, *LinkPatterns::builtins(), PatternSelection::ClickableOnly, LinkOverlap::Merge);
+    auto const found = findLinks(text,
+                                 *LinkPatterns::builtins(),
+                                 PatternSelection::ClickableOnly,
+                                 LinkOverlap::Merge,
+                                 PathPatterns::Included);
     // The bare word "go" at byte 0 is a path candidate and survives the merge: find the URL by its kind.
     auto const url = std::ranges::find(found, LinkKind::Url, &LinkCandidate::kind);
     REQUIRE(url != found.end());
@@ -372,8 +410,12 @@ TEST_CASE("LinkMatcher.longLineIsMatchedWithoutExhaustingTheStack", "[links]")
 {
     // A crash test, not a timing test (§11): every CI leg's std::regex must survive the budget's worth.
     auto const words = std::string(MaxScanCells, 'a');
-    CHECK_FALSE(
-        findLinks(plain(words), *LinkPatterns::builtins(), PatternSelection::All, LinkOverlap::Keep).empty());
+    CHECK_FALSE(findLinks(plain(words),
+                          *LinkPatterns::builtins(),
+                          PatternSelection::All,
+                          LinkOverlap::Keep,
+                          PathPatterns::Included)
+                    .empty());
     auto const url = "https://x.y/" + std::string(MaxScanCells - 12, 'b');
     CHECK(clickable(url).size() == 1);
 }
@@ -388,4 +430,53 @@ TEST_CASE("LinkMatcher.trimmedLength", "[links]")
     CHECK(trimmedLength("a~") == 2);
     CHECK(trimmedLength("a\xEF\xBC\x81") == 1); // FULLWIDTH EXCLAMATION MARK
     CHECK(trimmedLength("a\xEF\xBC") == 3);     // a truncated sequence is not punctuation
+}
+
+TEST_CASE("LinkMatcher.excludedPathPatternsFindNoPathButStillTheUrl", "[links]")
+{
+    auto const scan = plain("see src/main.cpp:12 and https://example.com/x");
+    auto const& table = *LinkPatterns::builtins();
+    auto const kinds = [&](PathPatterns paths) {
+        return findLinks(scan, table, PatternSelection::ClickableOnly, LinkOverlap::Merge, paths)
+               | std::views::transform(&LinkCandidate::kind) | std::ranges::to<std::vector>();
+    };
+    // Every word is a bare file name to the path pattern; the probe sorts them out later.
+    auto const included = kinds(PathPatterns::Included);
+    CHECK(std::ranges::count(included, LinkKind::Path) == 3);
+    CHECK(std::ranges::count(included, LinkKind::Url) == 1);
+    CHECK(kinds(PathPatterns::Excluded) == std::vector { LinkKind::Url });
+}
+
+TEST_CASE("LinkMatcher.aBuiltinsLiteralsSkipALineWithoutThem", "[links]")
+{
+    auto const& table = *LinkPatterns::builtins();
+    auto const url = std::ranges::find(table.patterns(), "url", &LinkPattern::name);
+    REQUIRE(url != table.patterns().end());
+    CHECK(url->literals == std::vector<std::string_view> { "://", "mailto:" });
+    auto const urls = [&](std::string_view text) {
+        return findLinks(plain(text),
+                         table,
+                         PatternSelection::ClickableOnly,
+                         LinkOverlap::Merge,
+                         PathPatterns::Excluded)
+            .size();
+    };
+    CHECK(urls("cpu 52 load 1.41 mem 23G") == 0);
+    CHECK(urls("mail mailto:a@example.com") == 1);
+}
+
+TEST_CASE("LinkMatcher.aConfiguredRegexDropsTheBuiltinsLiterals", "[links]")
+{
+    auto const entries = std::array { LinkPatternSpec { .name = "url", .regex = R"(\bwww\.[a-z]+\.com\b)" } };
+    auto const table = LinkPatterns::compile(entries);
+    auto const url = std::ranges::find(table.patterns(), "url", &LinkPattern::name);
+    REQUIRE(url != table.patterns().end());
+    CHECK(url->literals.empty());
+    auto const found = findLinks(plain("go to www.example.com"),
+                                 table,
+                                 PatternSelection::All,
+                                 LinkOverlap::Keep,
+                                 PathPatterns::Excluded);
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].text == "www.example.com");
 }
