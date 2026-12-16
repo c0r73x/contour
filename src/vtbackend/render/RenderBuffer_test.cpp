@@ -8,8 +8,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <future>
 #include <mutex>
+#include <ranges>
+#include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -142,6 +146,37 @@ TEST_CASE("RenderBuffer.clear.keepsTheStickyHeadersStorage", "[renderbuffer][sti
     CHECK(next.chip.empty());
     CHECK(next.cells.data() == storage);
     CHECK(next.cells.capacity() == capacity);
+}
+
+TEST_CASE("RenderBuffer.clear.keepsEachLinesTextStorageForTheSameRow", "[renderbuffer]")
+{
+    // A frame like the last allocates nothing for its batched lines' text: each row's string comes back
+    // from clear() to the same row of the next frame, empty but as large as before.
+    auto buffer = RenderBuffer {};
+    auto const texts = std::array<std::u32string_view, 3> { U"short line of text",
+                                                            U"a considerably longer line of text, row two",
+                                                            U"third" };
+    auto storage = std::vector<std::pair<char32_t const*, size_t>> {};
+    for (auto const text: texts)
+    {
+        auto& line = buffer.addLine();
+        line.text.assign(text);
+    }
+    for (auto const& line: buffer.lines)
+        storage.emplace_back(line.text.data(), line.text.capacity());
+
+    buffer.clear();
+    CHECK(buffer.lines.empty());
+
+    for (auto const& [text, before]: std::views::zip(texts, storage))
+    {
+        auto& line = buffer.addLine();
+        CHECK(line.text.empty());
+        CHECK(line.text.data() == before.first);
+        CHECK(line.text.capacity() == before.second);
+        line.text.assign(text);
+        CHECK(line.text.data() == before.first);
+    }
 }
 
 namespace

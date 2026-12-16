@@ -138,6 +138,11 @@ class RenderBufferBuilder
     /// This call is guaranteed to be invoked when the the full page has been rendered.
     void finish() noexcept {}
 
+    /// Where Grid::render gathers a trivial row's codepoints before renderTrivialLine(): the output
+    /// buffer's, so that its capacity outlives this builder, which lasts one pass.
+    /// @return The scratch string, holding nothing of use between rows.
+    [[nodiscard]] std::u32string& lineTextScratch() noexcept { return _output->lineTextScratch(); }
+
   private:
     /// Not noexcept, for the reason startLine() gives.
     [[nodiscard]] bool isCursorLine(LineOffset line) const;
@@ -240,9 +245,15 @@ class RenderBufferBuilder
                                                  Color backgroundColor,
                                                  CursorColours cursorColours) const noexcept;
 
-    [[nodiscard]] RenderLine createRenderLine(TrivialLineBuffer const& lineBuffer,
-                                              LineOffset lineOffset,
-                                              std::u32string_view textOverride = {}) const;
+    /// Fills in @p renderLine, a line just added to the output, as the batched form of a trivial row.
+    /// @param renderLine The line to fill in; its text is replaced, its storage kept.
+    /// @param lineBuffer The row's attributes and extent.
+    /// @param lineOffset The row's screen line.
+    /// @param text The row's codepoints.
+    void fillRenderLine(RenderLine& renderLine,
+                        TrivialLineBuffer const& lineBuffer,
+                        LineOffset lineOffset,
+                        std::u32string_view text) const;
 
     [[nodiscard]] RenderAttributes createRenderAttributes(
         CellLocation gridPosition, GraphicsAttributes graphicsAttributes) const noexcept;

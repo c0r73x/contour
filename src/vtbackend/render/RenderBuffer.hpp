@@ -23,6 +23,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -361,9 +362,33 @@ struct RenderBuffer
         return header;
     }
 
+    /// Appends a batched line whose text takes over the storage an earlier frame's lines left behind (@see
+    /// clear), so a frame like the last allocates nothing for its lines' text.
+    /// @return The new line, its text empty and everything else value-initialized, for the caller to fill in.
+    RenderLine& addLine()
+    {
+        auto& line = lines.emplace_back();
+        if (!_retiredLineTexts.empty())
+        {
+            line.text = std::move(_retiredLineTexts.back());
+            _retiredLineTexts.pop_back();
+            line.text.clear();
+        }
+        return line;
+    }
+
+    /// Where Grid::render gathers a batched row's codepoints before they are copied into a line. Kept here,
+    /// across frames, for its capacity alone: it holds nothing from one row to the next.
+    /// @return The scratch string.
+    [[nodiscard]] std::u32string& lineTextScratch() noexcept { return _lineTextScratch; }
+
     void clear()
     {
         cells.clear();
+        // The lines' text goes back for addLine() to hand out again. Last line first, so that each row of
+        // the next frame takes the very string the same row had in this one, already large enough.
+        for (auto& line: lines | std::views::reverse)
+            _retiredLineTexts.push_back(std::move(line.text));
         lines.clear();
         gutter.clear();
         softGlyphs.clear();
@@ -385,6 +410,12 @@ struct RenderBuffer
   private:
     /// The last header clear() took off the frame, kept for its cells' storage (@see showStickyHeader).
     RenderStickyHeader _retiredStickyHeader {};
+
+    /// The text of the lines clear() took off the frame, kept for their storage (@see addLine).
+    std::vector<std::u32string> _retiredLineTexts {};
+
+    /// @see lineTextScratch
+    std::u32string _lineTextScratch {};
 };
 
 /// Lock-guarded handle to a read-only RenderBuffer object: holds the buffer's reader lock for as long as it

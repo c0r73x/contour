@@ -735,7 +735,9 @@ class Grid
     // {{{ Rendering API
     /// Passes every cell of the visible rows to @p render.
     ///
-    /// @param render        The render pass (RenderBufferBuilder in production).
+    /// @param render        The render pass (RenderBufferBuilder in production). Besides the line and cell
+    ///                      callbacks it supplies lineTextScratch(), the string a batched row's text is
+    ///                      gathered in; the pass's own, so that a frame like the last allocates none.
     /// @param scrollOffset  How far the viewport is scrolled into the history.
     /// @param highlightSearchMatches  Whether the pass highlights search matches.
     /// @param extraLines    Rows to draw ABOVE the page, for smooth scrolling. Ignored when @p rows is
@@ -1349,6 +1351,10 @@ template <typename RendererT>
 
     auto hints = RenderPassHints {};
 
+    // The renderer's scratch rather than a string per row: it outlives this pass, so a frame like the last
+    // gathers its batched rows' text without allocating.
+    auto& trivialText = render.lineTextScratch();
+
     auto const renderRow = [&](Line const& line, LineOffset y) {
         // Fast path: uniform-attribute line — render as a single batch. Blank lines have no
         // codepoints, so no search pattern can match them; always use the trivial path for
@@ -1359,7 +1365,6 @@ template <typename RendererT>
             || (line.isTrivialBuffer() && highlightSearchMatches == HighlightSearchMatches::No
                 && !line.isFlagEnabled(LineFlag::ImagePlaceholders)))
         {
-            std::u32string trivialText;
             auto const tb = line.trivialBuffer(trivialText);
             auto const cellFlags = tb.textAttributes.flags;
             hints.containsBlinkingCells = hints.containsBlinkingCells || (cellFlags & CellFlag::Blinking)

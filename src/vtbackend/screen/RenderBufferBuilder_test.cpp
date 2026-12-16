@@ -387,6 +387,44 @@ TEST_CASE("RenderBufferBuilder.aTrivialRowWithoutALinkStaysBatched", "[renderbuf
                               [](RenderLine const& line) { return line.lineOffset == LineOffset(0); }));
 }
 
+TEST_CASE("RenderBufferBuilder.aFrameLikeTheLastReusesItsBatchedLinesText", "[renderbuffer]")
+{
+    // Refilling a buffer with the same page hands each batched row the string it had last time, and
+    // gathers the rows' text in the same scratch: no line's text is allocated again.
+    // The cursor's row is drawn cell by cell, so it is left below the text.
+    auto mock = MockTerm { PageSize { LineCount(4), ColumnCount(40) } };
+    mock.writeToScreen("first row of plain text\r\nsecond, somewhat longer, row\r\nthird row\r\n");
+    auto buffer = RenderBuffer {};
+    mock.terminal.fillRenderBuffer(buffer, /*includeSelection*/ true);
+    REQUIRE(buffer.lines.size() == 3);
+    auto const before = buffer.lines;
+    auto const storage = buffer.lines
+                         | std::views::transform([](RenderLine const& line) { return line.text.data(); })
+                         | std::ranges::to<std::vector>();
+    auto const* const scratch = buffer.lineTextScratch().data();
+
+    mock.terminal.fillRenderBuffer(buffer, /*includeSelection*/ true);
+    REQUIRE(buffer.lines.size() == before.size());
+    for (auto const& [line, previous, text]: std::views::zip(buffer.lines, before, storage))
+    {
+        CHECK(line.lineOffset == previous.lineOffset);
+        CHECK(line.text == previous.text);
+        CHECK(line.text.data() == text);
+    }
+    CHECK(buffer.lineTextScratch().data() == scratch);
+
+    // Shorter rows still keep the storage: a row's string is assigned, not rebuilt to the new size.
+    mock.writeToScreen("\033[H\033[2Ja\r\nb\r\nc\r\n");
+    mock.terminal.fillRenderBuffer(buffer, /*includeSelection*/ true);
+    REQUIRE(buffer.lines.size() == before.size());
+    for (auto const& [line, previous, text]: std::views::zip(buffer.lines, before, storage))
+    {
+        CHECK(line.text.size() == 1);
+        CHECK(line.text.data() == text);
+        CHECK(line.text.capacity() >= previous.text.size());
+    }
+}
+
 TEST_CASE("RenderBufferBuilder.aBatchedRowUnderATopStatusLineIsDrawnBelowIt", "[renderbuffer][statusline]")
 {
     // The status line on top takes the screen's first row, and the page is drawn from the row below it. A

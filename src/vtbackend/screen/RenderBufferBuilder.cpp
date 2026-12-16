@@ -540,22 +540,22 @@ RenderAttributes RenderBufferBuilder::createRenderAttributes(
     return renderAttributes;
 }
 
-RenderLine RenderBufferBuilder::createRenderLine(TrivialLineBuffer const& lineBuffer,
-                                                 LineOffset lineOffset,
-                                                 std::u32string_view textOverride) const
+void RenderBufferBuilder::fillRenderLine(RenderLine& renderLine,
+                                         TrivialLineBuffer const& lineBuffer,
+                                         LineOffset lineOffset,
+                                         std::u32string_view text) const
 {
     auto const pos = CellLocation { .line = lineOffset, .column = ColumnOffset(0) };
     auto const gridPosition = gridPositionOf(pos);
-    auto renderLine = RenderLine {};
     renderLine.lineOffset = _baseLine + lineOffset;
     renderLine.usedColumns = lineBuffer.usedColumns;
     renderLine.displayWidth = _terminal->pageSize().columns;
-    renderLine.text = std::u32string(textOverride);
+    // Assigned, not constructed: the line's string is one an earlier frame left (@see RenderBuffer::addLine),
+    // whose capacity a row like the last one already fits.
+    renderLine.text.assign(text);
     renderLine.textAttributes = createRenderAttributes(gridPosition, lineBuffer.textAttributes);
     renderLine.fillAttributes = createRenderAttributes(gridPosition, lineBuffer.fillAttributes);
     renderLine.flags = _currentLineFlags;
-
-    return renderLine;
 }
 
 bool RenderBufferBuilder::gridLineContainsCursor(LineOffset screenRow) const
@@ -651,7 +651,7 @@ void RenderBufferBuilder::renderTrivialLine(TrivialLineBuffer const& lineBuffer,
 
     if (canRenderViaSimpleLine)
     {
-        _output->lines.emplace_back(createRenderLine(lineBuffer, lineOffset, textOverride));
+        fillRenderLine(_output->addLine(), lineBuffer, lineOffset, textOverride);
         _lineNr = lineOffset;
         _prevWidth = 0;
         _prevHasCursor = false;

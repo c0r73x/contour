@@ -1330,6 +1330,11 @@ struct MockGridRenderer
     }
 
     void finish() {}
+
+    /// @return Where Grid::render gathers a batched row's text.
+    [[nodiscard]] std::u32string& lineTextScratch() noexcept { return textScratch; }
+
+    std::u32string textScratch; ///< @see lineTextScratch
 };
 
 } // namespace
