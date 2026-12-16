@@ -6226,13 +6226,15 @@ LinkLookup Terminal::lookUpLinkAt(CellLocation gridPosition) const
     auto const scan = scanLogicalLineAt(gridPosition);
     if (!scan)
         return lookup;
-    auto const candidates = findLinks(scan->text,
-                                      *_settings.linkPatterns,
-                                      PatternSelection::ClickableOnly,
-                                      LinkOverlap::Merge,
-                                      PathPatterns::Included);
-    // What detection would not find on this page is no link here either.
+    // What detection would not find on this page is no link here either, and the path patterns, which match
+    // nearly every word, need not run on a page that detects no paths.
     auto const screen = _settings.linkDetection.forPage(_displayedPage);
+    auto const candidates =
+        findLinks(scan->text,
+                  *_settings.linkPatterns,
+                  PatternSelection::ClickableOnly,
+                  LinkOverlap::Merge,
+                  screen.detects(LinkCategory::FilePath) ? PathPatterns::Included : PathPatterns::Excluded);
     auto const candidate = std::ranges::find_if(candidates, [&](LinkCandidate const& found) {
         return found.first <= scan->position && scan->position <= found.last
                && screen.detects(linkCategoryOf(found.kind, found.target));
