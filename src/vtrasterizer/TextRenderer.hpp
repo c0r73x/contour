@@ -6,6 +6,7 @@
 #include <vtbackend/screen/Screen.hpp>
 
 #include <vtrasterizer/BoxDrawingRenderer.hpp>
+#include <vtrasterizer/ClusterFit.hpp>
 #include <vtrasterizer/FontDescriptions.hpp>
 #include <vtrasterizer/GlyphScaling.hpp>
 #include <vtrasterizer/GlyphSlicing.hpp>
@@ -194,10 +195,28 @@ class TextRenderer: public Renderable, public TextClusterGrouper::Events
   private:
     void initializeDirectMapping();
 
-    /// Gets the text shaping result of the current text cluster group
-    text::ShapeResult const& getOrCreateCachedGlyphPositions(std::u32string_view codepoints,
-                                                             gsl::span<unsigned> clusters,
-                                                             TextStyle style);
+    /// Whether a shaped run draws any colour (BGRA) glyph. Learned from the atlas the first time the run
+    /// is drawn and kept with the run in the shaping cache, so a monochrome run -- nearly every run a
+    /// terminal draws -- pays nothing for colour-cluster centring after its first frame. A glyph's
+    /// format is fixed by its key and the render mode, and every change of either clears the cache.
+    enum class RunColour : uint8_t
+    {
+        Unknown,    ///< Not learned yet, or a glyph of the run did not rasterize when it was asked.
+        Monochrome, ///< No glyph of the run is a colour glyph centring would move.
+        HasColour,  ///< At least one glyph is; its clusters are centred every frame.
+    };
+
+    /// A shaping result as the shaping cache holds it.
+    struct ShapedRun
+    {
+        text::ShapeResult glyphs;              ///< The shaped glyph positions.
+        RunColour colour = RunColour::Unknown; ///< @see RunColour
+    };
+
+    /// Gets the text shaping result of the current text cluster group, with its colour classification.
+    ShapedRun& getOrCreateCachedShapedRun(std::u32string_view codepoints,
+                                          gsl::span<unsigned> clusters,
+                                          TextStyle style);
     text::ShapeResult createTextShapedGlyphPositions(std::u32string_view codepoints,
                                                      gsl::span<unsigned> clusters,
                                                      TextStyle style);
@@ -286,13 +305,13 @@ class TextRenderer: public Renderable, public TextClusterGrouper::Events
     //
     bool _pressure = false;
 
-    using ShapingResultCache = crispy::StrongLRUHashtable<text::ShapeResult>;
+    using ShapingResultCache = crispy::StrongLRUHashtable<ShapedRun>;
     using ShapingResultCachePtr = ShapingResultCache::Ptr;
 
     ShapingResultCachePtr _textShapingCache;
     /// Holds a shaping result the cache refused (an empty result for a non-empty run, i.e. a shaper
     /// failure) for as long as the caller needs it. @see getOrCreateCachedGlyphPositions().
-    text::ShapeResult _uncachedShapeResult {};
+    ShapedRun _uncachedShapeResult {};
     // TODO: make unique_ptr, get owned, export cref for other users in Renderer impl.
     // A pointer rather than a reference so setTextShaper() can rebind it; the owner (Renderer)
     // replaces the shaper wholesale when the shaping engine changes, and a reference member would
@@ -322,15 +341,25 @@ class TextRenderer: public Renderable, public TextClusterGrouper::Events
     };
 
     /// @return For every cluster with a colour glyph that is not drawn in pieces, how far to move it so it is
-    ///         centred in its cells as a whole (@see centringShift). Rasterizes the glyphs as needed.
-    /// @param glyphPositions The shaped run.
-    /// @param clusters       Per codepoint, the display column its cell starts at.
-    /// @param cellWidths     Per codepoint, the width of its cell in display columns.
-    /// @param lineFlags      The line's flags, which widen the tiles of a double-width line.
-    [[nodiscard]] std::vector<ClusterShift> colourClusterShifts(text::ShapeResult const& glyphPositions,
-                                                                gsl::span<unsigned const> clusters,
-                                                                std::span<uint8_t const> cellWidths,
-                                                                vtbackend::LineFlags lineFlags);
+    ///         centred in its cells as a whole (@see centringShift). Rasterizes the glyphs as needed. Empty,
+    ///         without touching the atlas, for a run already known to be monochrome. The span views a
+    ///         member scratch buffer and is valid until the next call.
+    /// @param run        The shaped run; its colour classification is learned here if still unknown.
+    /// @param clusters   Per codepoint, the display column its cell starts at.
+    /// @param cellWidths Per codepoint, the width of its cell in display columns.
+    /// @param lineFlags  The line's flags, which widen the tiles of a double-width line.
+    [[nodiscard]] std::span<ClusterShift const> colourClusterShifts(ShapedRun& run,
+                                                                    gsl::span<unsigned const> clusters,
+                                                                    std::span<uint8_t const> cellWidths,
+                                                                    vtbackend::LineFlags lineFlags);
+
+    /// @return Whether any glyph of @p glyphs that centring would consider is a colour glyph; Unknown when
+    ///         none is but a glyph did not rasterize, so the question is asked again next frame.
+    [[nodiscard]] RunColour colourOf(text::ShapeResult const& glyphs);
+
+    /// Scratch for colourClusterShifts(), kept so a frame with colour clusters allocates nothing once warm.
+    std::vector<ClusterShift> _colourShifts {};
+    std::vector<PlacedTile> _colourTiles {}; ///< The tiles of the cluster being measured.
 
     /// One glyph with ink, as the atlas holds it: its head tile and the slices a wide glyph was cut into.
     struct InkedGlyph

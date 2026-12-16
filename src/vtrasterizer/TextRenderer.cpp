@@ -6,7 +6,7 @@
         renderCell...
             appendCellTextToClusterGroup
             flushTextClusterGroup?
-                getOrCreateCachedGlyphPositions
+                getOrCreateCachedShapedRun
                 getOrCreateRasterizedMetadata
                     createRasterizedGlyph
                         upload each glyph tile
@@ -576,7 +576,7 @@ text::ShapeResult const& TextRenderer::shapeLabel(text::FontKey font, std::u32st
     auto constexpr LabelSalt = uint32_t { 0x4C41'424C };
     auto const hash = StrongHash::compute(text) * font.value * LabelSalt;
     auto const* cached =
-        _textShapingCache->getOrTryEmplace(hash, [&](auto) -> std::optional<text::ShapeResult> {
+        _textShapingCache->getOrTryEmplace(hash, [&](auto) -> std::optional<ShapedRun> {
             auto clusters =
                 std::ranges::to<std::vector>(std::views::iota(0u, static_cast<unsigned>(text.size())));
             auto shaped = text::ShapeResult {};
@@ -594,12 +594,12 @@ text::ShapeResult const& TextRenderer::shapeLabel(text::FontKey font, std::u32st
             }
             if (shaped.empty() && !text.empty())
             {
-                _uncachedShapeResult = std::move(shaped);
+                _uncachedShapeResult = ShapedRun { .glyphs = std::move(shaped) };
                 return std::nullopt;
             }
-            return shaped;
+            return ShapedRun { .glyphs = std::move(shaped) };
         });
-    return cached ? *cached : _uncachedShapeResult;
+    return cached ? cached->glyphs : _uncachedShapeResult.glyphs;
 }
 
 int TextRenderer::labelWidth(text::FontKey font, std::u32string_view text)
@@ -794,7 +794,8 @@ void TextRenderer::renderTextGroup(std::u32string_view codepoints,
     _textRendererEvents.onBeforeRenderingText();
     auto _ = core::Finally { [&]() noexcept { _textRendererEvents.onAfterRenderingText(); } };
 
-    text::ShapeResult const& glyphPositions = getOrCreateCachedGlyphPositions(codepoints, clusters, style);
+    ShapedRun& shapedRun = getOrCreateCachedShapedRun(codepoints, clusters, style);
+    text::ShapeResult const& glyphPositions = shapedRun.glyphs;
     auto const runOrigin = _gridMetrics.mapBottomLeft(initialPenPosition, _smoothScrollYOffset);
 
     using vtbackend::LineFlag;
@@ -823,7 +824,7 @@ void TextRenderer::renderTextGroup(std::u32string_view codepoints,
         glyphPositions, [this](auto cluster) { return isFragmentedEmojiCluster(cluster); });
 
     // A colour cluster is centred in its cells as a whole, its glyphs keeping the places the font gave them.
-    auto const colourShifts = colourClusterShifts(glyphPositions, clusters, cellWidths, lineFlags);
+    auto const colourShifts = colourClusterShifts(shapedRun, clusters, cellWidths, lineFlags);
 
     auto runPen = RunPen { cellWidth, advanceScale };
     for (auto const& glyphPosition: glyphPositions)
@@ -898,15 +899,48 @@ void TextRenderer::renderTextGroup(std::u32string_view codepoints,
     }
 }
 
-std::vector<TextRenderer::ClusterShift> TextRenderer::colourClusterShifts(
-    text::ShapeResult const& glyphPositions,
+TextRenderer::RunColour TextRenderer::colourOf(text::ShapeResult const& glyphs)
+{
+    // Heads only: whether a run has colour needs neither the slices nor the widths colourClusterShifts
+    // measures, and the answer is kept with the run, so this runs once per shaped run, not per frame.
+    auto unresolved = false;
+    for (auto const& glyphPosition: glyphs)
+    {
+        // The same exclusions as colourClusterShifts: pieces are fitted, direct-mapped glyphs never colour.
+        if (glyphPosition.integrity == text::ClusterIntegrity::Pieces
+            || isGlyphDirectMapped(glyphPosition.glyph))
+            continue;
+        auto const glyphHash = hashGlyphKeyAndPresentation(glyphPosition.glyph, glyphPosition.presentation);
+        auto const* head =
+            getOrCreateRasterizedMetadata(glyphHash, glyphPosition.glyph, glyphPosition.presentation);
+        if (!head)
+        {
+            unresolved = true; // may yet rasterize as colour: not learned until it does
+            continue;
+        }
+        if (unbox<int>(head->bitmapSize.width) != 0
+            && head->metadata.fragmentShaderSelector == FRAGMENT_SELECTOR_IMAGE_BGRA)
+            return RunColour::HasColour;
+    }
+    return unresolved ? RunColour::Unknown : RunColour::Monochrome;
+}
+
+std::span<TextRenderer::ClusterShift const> TextRenderer::colourClusterShifts(
+    ShapedRun& run,
     gsl::span<unsigned const> clusters,
     std::span<uint8_t const> cellWidths,
     vtbackend::LineFlags lineFlags)
 {
+    _colourShifts.clear();
+    if (run.colour == RunColour::Unknown)
+        run.colour = colourOf(run.glyphs);
+    if (run.colour != RunColour::HasColour)
+        return {};
+
+    auto const& glyphPositions = run.glyphs;
     auto const cellWidth = unbox<int>(_gridMetrics.cellSize.width);
-    auto shifts = std::vector<ClusterShift> {};
-    auto tiles = std::vector<PlacedTile> {};
+    auto& tiles = _colourTiles;
+    tiles.clear();
     auto anyColour = false;
     auto pen = RunPen { cellWidth, lineAdvanceScale(lineFlags) };
 
@@ -915,7 +949,7 @@ std::vector<TextRenderer::ClusterShift> TextRenderer::colourClusterShifts(
         {
             auto const columns =
                 cellWidthOf(std::span<unsigned const>(clusters.data(), clusters.size()), cellWidths, cluster);
-            shifts.emplace_back(ClusterShift {
+            _colourShifts.emplace_back(ClusterShift {
                 .cluster = cluster,
                 .shift = centringShift(tiles, static_cast<int>(cluster) * cellWidth, columns * cellWidth) });
         }
@@ -956,7 +990,7 @@ std::vector<TextRenderer::ClusterShift> TextRenderer::colourClusterShifts(
     }
     if (!glyphPositions.empty())
         flush(glyphPositions.back().cluster);
-    return shifts;
+    return _colourShifts;
 }
 
 std::vector<TextRenderer::InkedGlyph> TextRenderer::inkedGlyphsOf(
@@ -1581,9 +1615,9 @@ auto TextRenderer::createRasterizedGlyph(atlas::TileLocation tileLocation,
                             toFragmentShaderSelector(glyph.format)) };
 }
 
-text::ShapeResult const& TextRenderer::getOrCreateCachedGlyphPositions(u32string_view codepoints,
-                                                                       gsl::span<unsigned> clusters,
-                                                                       TextStyle style)
+TextRenderer::ShapedRun& TextRenderer::getOrCreateCachedShapedRun(u32string_view codepoints,
+                                                                  gsl::span<unsigned> clusters,
+                                                                  TextStyle style)
 {
     auto const hash =
         shapingCacheKeyFor(codepoints, std::span<unsigned const> { clusters.data(), clusters.size() }, style);
@@ -1594,19 +1628,18 @@ text::ShapeResult const& TextRenderer::getOrCreateCachedGlyphPositions(u32string
     // style and size hits the cached emptiness and draws nothing, until a font or size change happens to
     // change the key. Refusing to cache it costs a re-shape per occurrence and lets the next frame
     // recover.
-    auto const* cached =
-        _textShapingCache->getOrTryEmplace(hash, [&](auto) -> std::optional<text::ShapeResult> {
-            auto shaped = createTextShapedGlyphPositions(codepoints, clusters, style);
-            if (shaped.empty() && !codepoints.empty())
-            {
-                // Rejected for the cache, but the caller still gets what was shaped, so park it in the
-                // scratch slot rather than shaping the run a second time. One text group is drawn at a
-                // time and the caller is done with the result before the next one is shaped.
-                _uncachedShapeResult = std::move(shaped);
-                return std::nullopt;
-            }
-            return shaped;
-        });
+    auto* cached = _textShapingCache->getOrTryEmplace(hash, [&](auto) -> std::optional<ShapedRun> {
+        auto shaped = createTextShapedGlyphPositions(codepoints, clusters, style);
+        if (shaped.empty() && !codepoints.empty())
+        {
+            // Rejected for the cache, but the caller still gets what was shaped, so park it in the
+            // scratch slot rather than shaping the run a second time. One text group is drawn at a
+            // time and the caller is done with the result before the next one is shaped.
+            _uncachedShapeResult = ShapedRun { .glyphs = std::move(shaped) };
+            return std::nullopt;
+        }
+        return ShapedRun { .glyphs = std::move(shaped) };
+    });
 
     return cached ? *cached : _uncachedShapeResult;
 }

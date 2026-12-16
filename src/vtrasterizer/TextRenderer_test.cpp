@@ -72,7 +72,28 @@ class TextRendererTest
                                                    gsl::span<unsigned> clusters,
                                                    TextStyle style)
     {
-        return renderer.getOrCreateCachedGlyphPositions(codepoints, clusters, style);
+        return renderer.getOrCreateCachedShapedRun(codepoints, clusters, style).glyphs;
+    }
+
+    /// @return Whether the cached shaping result of @p codepoints is known to draw no colour glyph, so that
+    ///         drawing it again skips colour-cluster centring without touching the atlas.
+    static bool isKnownMonochrome(TextRenderer& renderer,
+                                  std::u32string_view codepoints,
+                                  gsl::span<unsigned> clusters,
+                                  TextStyle style)
+    {
+        return renderer.getOrCreateCachedShapedRun(codepoints, clusters, style).colour
+               == TextRenderer::RunColour::Monochrome;
+    }
+
+    /// @return Whether the cached shaping result of @p codepoints is known to draw a colour glyph.
+    static bool isKnownToHaveColour(TextRenderer& renderer,
+                                    std::u32string_view codepoints,
+                                    gsl::span<unsigned> clusters,
+                                    TextStyle style)
+    {
+        return renderer.getOrCreateCachedShapedRun(codepoints, clusters, style).colour
+               == TextRenderer::RunColour::HasColour;
     }
 
     /// The renderer's builtin box drawing, so a test can ask what the style it draws with leaves to the font.
@@ -3154,6 +3175,9 @@ class EmojiRenderEnv
         return _renderTarget.getMockBackend().renderCommands;
     }
 
+    /// The renderer under test, so a test can ask what its shaping cache learned.
+    [[nodiscard]] TextRenderer& renderer() noexcept { return *_renderer; }
+
   private:
     text::test::BDFFont _font;
     text::FontDescription _description {};
@@ -3311,6 +3335,66 @@ TEST_CASE("TextRenderer.a_composed_colour_cluster_is_centred_as_a_whole", "[rend
     // And the pair -- (second + width) - first wide -- centred in the cluster's two cells.
     auto const unionWidth = second + ComposingShaper::PieceWidth - first;
     CHECK(first == ((2 * CellWidth) - unionWidth) / 2);
+}
+
+namespace
+{
+/// Where a tile was drawn and at what size: what two frames of the same text must agree on.
+[[nodiscard]] std::vector<std::array<int, 6>> placementsOf(std::vector<atlas::RenderTile> const& tiles)
+{
+    return tiles | std::views::transform([](atlas::RenderTile const& tile) {
+               return std::array { tile.x.value,
+                                   tile.y.value,
+                                   unbox<int>(tile.targetSize.width),
+                                   unbox<int>(tile.targetSize.height),
+                                   unbox<int>(tile.bitmapSize.width),
+                                   static_cast<int>(tile.fragmentShaderSelector) };
+           })
+           | std::ranges::to<std::vector>();
+}
+} // namespace
+
+TEST_CASE("TextRenderer.a_monochrome_run_skips_colour_centring_once_known", "[renderer][emoji]")
+{
+    // Colour-cluster centring asks the atlas about every glyph of a run only to learn that nothing in it is
+    // colour. That is learned once and kept with the shaped run: the next frame of the same text skips the
+    // question, and draws exactly what the first one did.
+    auto env = EmojiRenderEnv { { { U'x', 8 }, { U'y', 8 } } };
+    auto const cells = std::vector<EmojiRenderEnv::Cell> {
+        { .column = 0, .text = U"x", .width = 1 },
+        { .column = 1, .text = U"y", .width = 1 },
+    };
+    auto const first = placementsOf(env.render(cells));
+    auto clusters = std::vector<unsigned> { 0, 1 };
+    CHECK(TextRendererTest::isKnownMonochrome(env.renderer(), U"xy", clusters, TextStyle::Regular));
+
+    auto const second = placementsOf(env.render(cells));
+    CHECK(first.size() == 2);
+    CHECK(second == first);
+}
+
+TEST_CASE("TextRenderer.a_colour_cluster_stays_centred_once_known", "[renderer][emoji]")
+{
+    // The other side of the cached classification: a run known to have colour is centred on every frame,
+    // and the frame that reads the cached answer draws exactly what the frame that learned it drew --
+    // including the monochrome text sharing the group.
+    auto env = EmojiRenderEnv {
+        { { U'x', 8 } },
+        [](text::Shaper& inner) { return std::make_unique<ComposingShaper>(inner); },
+        vtrasterizer::atlas::Format::RGBA,
+    };
+    auto const cells = std::vector<EmojiRenderEnv::Cell> {
+        { .column = 0, .text = U"x", .width = 1 },
+        { .column = 1, .text = U"\U0001F468\u200D\U0001F466", .width = 2 },
+    };
+    auto const first = placementsOf(env.render(cells));
+    auto clusters = std::vector<unsigned> { 0, 1, 1, 1 };
+    CHECK(TextRendererTest::isKnownToHaveColour(
+        env.renderer(), U"x\U0001F468\u200D\U0001F466", clusters, TextStyle::Regular));
+
+    auto const second = placementsOf(env.render(cells));
+    CHECK(first.size() == 3);
+    CHECK(second == first);
 }
 
 TEST_CASE("TextRenderer.a_keycap_drawn_around_its_digit_is_not_fitted", "[renderer][emoji]")
