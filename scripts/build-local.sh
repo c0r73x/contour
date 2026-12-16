@@ -10,7 +10,7 @@
 # Usage: scripts/build-local.sh [extra cmake -D options]
 #   BUILD_DIR   build directory (default: out/local)
 #
-# macOS: needs Homebrew qt, cmake and ninja. The result is out/local/src/contour/contour.app;
+# macOS: needs qt, cmake and ninja from zerobrew or Homebrew. The result is out/local/src/contour/contour.app;
 #        see scripts/install-local.sh to install it.
 # Linux: needs Qt 6 (base, declarative, multimedia, shadertools, svg, wayland) development
 #        packages, cmake, ninja and a C++23 compiler.
@@ -25,7 +25,13 @@ case $(uname -s) in
         cpu=-mcpu=native
         # Qt's FindWrapOpenGL falls back to "-framework AGL", which newer SDKs no longer ship;
         # point it at OpenGL.framework (already linked) so the link step finds a framework.
-        set -- -DCMAKE_PREFIX_PATH="$(brew --prefix qt)" \
+        # Prefer zerobrew's qt (and its other libraries) when it is installed, else Homebrew's.
+        if [ -d /opt/zerobrew/opt/qt ]; then
+            prefix="/opt/zerobrew/opt/qt;/opt/zerobrew"
+        else
+            prefix=$(brew --prefix qt)
+        fi
+        set -- -DCMAKE_PREFIX_PATH="$prefix" \
             -DWrapOpenGL_AGL="$(xcrun --show-sdk-path)/System/Library/Frameworks/OpenGL.framework" "$@"
         ;;
     *)
