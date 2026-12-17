@@ -428,6 +428,26 @@ class Modes
         _dec {};
     std::bitset<static_cast<size_t>(DECMode::DECModeCount)> _decFrozen; // DECMode
     std::map<DECMode, std::vector<bool>> _savedModes;                   // saved DEC modes
+
+  public:
+    /// The modes set, a bit each, as plain values: what a cache that depends on every mode at once compares.
+    /// Declared after the words it copies, whose size it takes.
+    struct Fingerprint
+    {
+        uint32_t ansi = 0;                                              ///< The ANSI modes' word.
+        std::array<uint64_t, std::tuple_size_v<decltype(_dec)>> dec {}; ///< The DEC modes' words.
+
+        bool operator==(Fingerprint const&) const = default;
+    };
+
+    /// @return The modes set now, frozen and saved ones aside.
+    [[nodiscard]] Fingerprint fingerprint() const noexcept
+    {
+        auto result = Fingerprint { .ansi = _ansi.load(std::memory_order_relaxed), .dec = {} };
+        for (auto const& [word, value]: std::views::zip(_dec, result.dec))
+            value = word.load(std::memory_order_relaxed);
+        return result;
+    }
 };
 // }}}
 
@@ -5251,9 +5271,17 @@ class Terminal: public IStatusLinePublishTarget
     /// Releases the state lock, and forgets its holder.
     void releaseState() const;
 
+    /// Whether a holder of the state lock may have changed what a frame shows.
+    enum class StateChange : uint8_t
+    {
+        None,     ///< It only read, or built a frame: what it changed the frame it built shows.
+        Possible, ///< It may have changed anything, which the next frame must show.
+    };
+
     /// Releases the terminal's own hold of the state lock, then sends what a flush asked for under it, on
     /// this thread: in order with everything else queued, and with no lock held across the write.
-    void releaseOwnState();
+    /// @param change Whether the hold may have changed what a frame shows; counted in _stateGeneration.
+    void releaseOwnState(StateChange change);
 
     /// The state lock as the terminal's own threads take it: the parser thread for a batch, the render thread
     /// for a frame and a glide. It records the holder as lock() does, and keeps back only the PTY write: a
@@ -5263,7 +5291,12 @@ class Terminal: public IStatusLinePublishTarget
     class OwnStateLock
     {
       public:
-        explicit OwnStateLock(Terminal* terminal) noexcept: _terminal { terminal } {}
+        /// @param terminal The terminal whose lock it is.
+        /// @param change Whether a hold of it may change what a frame shows (@see releaseOwnState()).
+        OwnStateLock(Terminal* terminal, StateChange change) noexcept:
+            _terminal { terminal }, _change { change }
+        {
+        }
         void lock() const;
         void unlock() const;
         /// @return Whether the lock was taken.
@@ -5271,10 +5304,16 @@ class Terminal: public IStatusLinePublishTarget
 
       private:
         gsl::not_null<Terminal*> _terminal;
+        StateChange _change;
     };
 
     /// @see OwnStateLock
-    OwnStateLock _ownStateLock { this };
+    OwnStateLock _ownStateLock { this, StateChange::Possible };
+
+    /// The state lock as the display's frame takes it to build one (fillRenderBuffer()): what the build
+    /// changes -- the hints it rescans, the status line it draws -- is what that frame shows, so its release
+    /// asks for no other frame. @see OwnStateLock
+    OwnStateLock _frameStateLock { this, StateChange::None };
 
     // Guards _inputGenerator: its pending byte queue, and the modes it generates input in. The parser thread
     // queues every reply, and asks for some to be flushed on the spot (DSR 996, the GIP replies, DECLRP, the
@@ -5686,6 +5725,27 @@ class Terminal: public IStatusLinePublishTarget
         std::array<PageIndex, 2> { PageIndex { 0 }, AlternateScreenPageIndex };
     Screen _hostWritableStatusLineScreen;
     Screen _indicatorStatusScreen;
+
+    /// What the indicator status line's template last wrote to _indicatorStatusScreen's row, and with what: a
+    /// frame that would write the same leaves the row as it is, rather than clearing it and parsing it again.
+    struct IndicatorStatusLineDrawn
+    {
+        std::string left;                        ///< The left segment, styled, as written.
+        std::string middle;                      ///< The middle segment, styled; empty while not placed.
+        std::string right;                       ///< The right segment, styled; empty while not placed.
+        std::optional<ColumnOffset> middleStart; ///< Where the middle segment was written.
+        std::optional<ColumnOffset> rightStart;  ///< Where the right segment was written.
+        RGBColorPair colors;                     ///< The row's default colours.
+        PageSize pageSize;                       ///< The indicator screen's size.
+        Modes::Fingerprint modes;                ///< The modes it was written under (wrap, widths, ...).
+        uint64_t revision = 0;                   ///< The row's revision once written, stamped.
+
+        bool operator==(IndicatorStatusLineDrawn const&) const = default;
+    };
+    /// @see IndicatorStatusLineDrawn. Nullopt until the template wrote the row, and once anything else did --
+    /// a mirror, a take-over, a reset, a resize, a restore -- or the template changed.
+    /// Not captured: a cache, and the row it describes is captured.
+    std::optional<IndicatorStatusLineDrawn> _indicatorStatusLineDrawn;
     /// Not captured: re-derived from the paging state.
     gsl::not_null<Screen*> _currentScreen;
     /// Not captured: captured as the scroll offset; the part-row pixel offset restarts at zero.
@@ -5743,6 +5803,69 @@ class Terminal: public IStatusLinePublishTarget
     // detection.
     /// Not captured: render; a restore marks the screen dirty.
     std::atomic<bool> _screenDirty = false; // TODO: just inc _changes and delete this instead.
+
+    /// Counts the changes to what a frame shows that the state lock guards: bumped as a holder that may have
+    /// changed something lets go of it (unlock(), OwnStateLock), and as a redraw is asked for off the lock
+    /// (breakLoopAndRefreshRenderBuffer()). A frame's own build bumps it only where the build changed what
+    /// the next frame shows. @see FrameInputs Not captured: render state.
+    std::atomic<uint64_t> _stateGeneration { 0 };
+
+    /// What a frame is built from besides the state the lock guards -- each read without it, or a function
+    /// of the time -- and the count of the changes to that state; equal, a frame built now would be the same.
+    struct FrameInputs
+    {
+        uint64_t stateGeneration = 0;                           ///< @see _stateGeneration
+        Modes::Fingerprint modes;                               ///< Lock-free reads (@see Modes).
+        CursorBlinkPhase cursorBlink = CursorBlinkPhase::Shown; ///< Advanced by tick(), lock-free.
+        uint8_t classicBlinkPhases =
+            0;                         ///< The slow and the rapid blinker's on-off, with BlinkStyle::Classic.
+        int64_t wallMinute = 0;        ///< The minute `{Clock}` shows, while the indicator status line does.
+        bool focused = false;          ///< Set by the frontend lock-free.
+        HyperlinkId hoveringHyperlink; ///< Lock-free (@see updateHoveringHyperlinkState()).
+        LinkId hoveringLink;           ///< Lock-free (@see updateHoveringHyperlinkState()).
+        ReplicaRole replicaRole = ReplicaRole::None;      ///< Which directory the status line resolves.
+        CellLocation pointer {};                          ///< The pointer's cell, which the hover is of.
+        PointerPlacement pointerPlacement {};             ///< Whether the pointer is over the grid.
+        ScrollOffset scrollOffset {};                     ///< The view into the history.
+        StatusDisplayPosition statusDisplayPosition {};   ///< The settings a frontend sets lock-free.
+        CursorDisplay cursorDisplay {};                   ///< @see statusDisplayPosition
+        BlinkStyle blinkStyle {};                         ///< @see statusDisplayPosition
+        std::chrono::milliseconds cursorBlinkInterval {}; ///< @see statusDisplayPosition
+
+        bool operator==(FrameInputs const&) const = default;
+    };
+
+    /// What a frame refreshRenderBuffer() built was built from.
+    struct FrameRecord
+    {
+        FrameInputs inputs;  ///< @see FrameInputs
+        bool blinks = false; ///< Whether it drew a blinking cell, which a smooth blink fades frame by frame.
+    };
+
+    /// What the frame in each of the render buffers was built from, by its index into
+    /// RenderDoubleBuffer::buffers; nullopt where that is not known: every build forgets both, and only
+    /// refreshRenderBuffer()'s records what it built from. Read and written under the state lock.
+    /// Not captured: render state.
+    std::array<std::optional<FrameRecord>, 2> _frameRecords {};
+
+    /// Whether the caller of a build holds the state lock already.
+    enum class StateLockHeld : uint8_t
+    {
+        No,  ///< The build takes it.
+        Yes, ///< The caller holds it.
+    };
+
+    /// @return What a frame built now is built from besides the guarded state; under the state lock.
+    [[nodiscard]] FrameInputs frameInputs() const noexcept;
+
+    /// @return Whether the front buffer shows what a frame built now would: nothing it was built from changed
+    ///         since, and nothing on it moves with the time. Under the state lock.
+    [[nodiscard]] bool isFrontBufferCurrent() const;
+
+    /// Builds the frame refreshRenderBuffer() asks for into @p output, and records what it was built from.
+    /// @param output One of the render buffers.
+    /// @param lock Whether the caller holds the state lock already.
+    void fillRecordedFrame(RenderBuffer& output, StateLockHeld lock);
     /// The time between two frames. Set by the frontend as the display's refresh rate is known, and read by
     /// the render thread as it asks when the next frame is due and by the parser thread as it refreshes the
     /// render buffer, none under the state lock. @see RelaxedAtomic
@@ -6738,6 +6861,11 @@ class Terminal: public IStatusLinePublishTarget
     /// after what its redraw request touches, as _statusLineCommands is, for the same reason.
     /// Not captured: wiring.
     std::unique_ptr<GitHeadCache> _gitHead;
+
+    /// The directory refreshGitHead() last asked _gitHead about, as resolved; nullopt for none. Lets a frame
+    /// that asks about the same one, while the answer is fresh, skip spelling it as a path.
+    /// Not captured: a cache.
+    std::optional<std::string> _gitHeadDirectory;
 
     /// Finds links in output once it goes quiet; null without detection services, with no clickable pattern,
     /// or with detection off on every screen. Replaced, never changed, by setLinkPatterns() and

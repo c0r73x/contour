@@ -84,10 +84,14 @@ class FakeStatusLineExtensions final: public IStatusLineExtensions
 
     void subscribe(StatusLineEventKinds kinds) { _subscribed.store(kinds.value()); }
 
+    /// Stores @p snapshot as @p name's frame, and tells the terminal, as a worker that publishes does.
     void publish(std::string const& name, std::shared_ptr<StatusLineExtensionSnapshot const> snapshot)
     {
-        auto const lock = std::scoped_lock { _mutex };
-        _snapshots[name] = std::move(snapshot);
+        {
+            auto const lock = std::scoped_lock { _mutex };
+            _snapshots[name] = std::move(snapshot);
+        }
+        sink.publish();
     }
 
     void takeOver(std::optional<std::string> name)

@@ -1299,10 +1299,15 @@ TEST_CASE("serializeToVT.gitFollowsADaemonClientsCommands", "[statusline][git]")
     CHECK(term.settledLine() == "main");
 
     REQUIRE(term.files.writeFile("/r/.git/HEAD", "ref: refs/heads/next\n"));
-    terminal.adoptCommandBlock(test::mirroredRecord(5, CommandBlockState::Running), AdoptMode::Live);
+    // Under the state lock, as the mirror adopts a record.
+    core::locked(terminal, [&] {
+        terminal.adoptCommandBlock(test::mirroredRecord(5, CommandBlockState::Running), AdoptMode::Live);
+    });
     CHECK(term.settledLine() == "main");
 
-    terminal.adoptCommandBlock(test::mirroredFinish(5, 0, CommandBlockEnd::Reported), AdoptMode::Live);
+    core::locked(terminal, [&] {
+        terminal.adoptCommandBlock(test::mirroredFinish(5, 0, CommandBlockEnd::Reported), AdoptMode::Live);
+    });
     CHECK(term.settledLine() == "next");
 }
 

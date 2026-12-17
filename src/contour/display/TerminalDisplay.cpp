@@ -1153,11 +1153,14 @@ void TerminalDisplay::prepareFrameRhi(QRhi* rhi,
     // when the profile asked for the glow.
     if (renderTarget->isGlowEnabled())
     {
-        auto& terminal = _session->terminal();
-        auto const [foreground, background] = terminal.runUnderStateLock([&] {
-            auto const& palette = terminal.colorPalette();
+        // Read as a reader takes the lock, which counts as no change, so a glowing pane that changed
+        // nothing still lets the terminal reuse its last frame (@see Terminal::refreshRenderBuffer()).
+        auto const& reader = std::as_const(_session->terminal());
+        auto const [foreground, background] = [&] {
+            auto const _ = std::scoped_lock { reader };
+            auto const& palette = reader.colorPalette();
             return std::pair { palette.defaultForeground, palette.defaultBackground };
-        });
+        }();
         renderTarget->setGlowReference(
             glow::rgbOf(foreground), glow::rgbOf(background), gridMetrics().cellSize.height.as<float>());
         renderTarget->recordGlowPass(rhi, cb);

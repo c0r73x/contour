@@ -88,6 +88,8 @@ void selectColumns(vtbackend::Terminal& terminal,
                    ColumnOffset firstColumn,
                    ColumnOffset lastColumn)
 {
+    // Under the state lock, as a frontend selects: a frame tells what changed by the holds of it.
+    auto const _ = std::scoped_lock { terminal };
     terminal.setSelector(std::make_unique<vtbackend::LinearSelection>(
         terminal.selectionHelper(), CellLocation { .line = line, .column = firstColumn }, []() {}));
     (void) terminal.selector()->extend(CellLocation { .line = line, .column = lastColumn });

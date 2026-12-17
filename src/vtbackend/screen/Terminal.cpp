@@ -867,6 +867,8 @@ void Terminal::onFrontBufferReleased()
 // {{{ RenderBuffer synchronization
 void Terminal::breakLoopAndRefreshRenderBuffer()
 {
+    // Off the lock, before the display hears of it: a frame that asks after this builds afresh.
+    _stateGeneration.fetch_add(1, std::memory_order_relaxed);
     _changes++;
     _renderBuffer.state = RenderBufferState::RefreshBuffersAndTrySwap;
     _eventListener.renderBufferUpdated();
@@ -1167,14 +1169,147 @@ void Terminal::setGuiTabInfoForStatusLine(TabsInfo&& info)
     if (_extensionEvents.isSubscribedTo(StatusLineEventKind::Tabs) && info != _guiTabInfoForStatusLine)
         [[unlikely]]
         _extensions->post(statusLineTabsOf(info));
+    if (info == _guiTabInfoForStatusLine)
+        return;
     _guiTabInfoForStatusLine = std::move(info);
+    // Written outside the state lock, which counts the changes made under it: a `{Tabs}` item shows it.
+    _stateGeneration.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool Terminal::refreshRenderBuffer(bool locked)
 {
+    // Asked for on every paint: one of another pane, of the window's chrome, of a blink. Where nothing the
+    // front buffer was built from changed, it is drawn again as it is. Asked under the lock, so that a change
+    // made under it is either counted already or still to come with its own request for a frame.
+    auto const current = [&] {
+        if (locked)
+            return isFrontBufferCurrent();
+        auto const _ = std::scoped_lock { std::as_const(*this) };
+        return isFrontBufferCurrent();
+    }();
+    if (current)
+        return true;
+
     _renderBuffer.state = RenderBufferState::RefreshBuffersAndTrySwap;
-    ensureFreshRenderBuffer(locked);
+    // The display's frames: link detection sees them.
+    refreshRenderBufferWith([this, locked](RenderBuffer& output) {
+        fillRecordedFrame(output, locked ? StateLockHeld::Yes : StateLockHeld::No);
+    });
     return _renderBuffer.state == RenderBufferState::WaitingForRefresh;
+}
+
+namespace
+{
+    /// @return Whether @p attributes draw a blinking cell.
+    bool blinks(RenderAttributes const& attributes) noexcept
+    {
+        return attributes.flags.any(CellFlags { CellFlag::Blinking } | CellFlag::RapidBlinking);
+    }
+
+    /// @return Whether @p cells hold a blinking one.
+    bool anyBlinks(std::vector<RenderCell> const& cells) noexcept
+    {
+        return std::ranges::any_of(cells, [](RenderCell const& cell) { return blinks(cell.attributes); });
+    }
+
+    /// @return Whether @p frame draws a blinking cell anywhere: the page, a status line, the sticky header.
+    bool drawsBlinkingCell(RenderBuffer const& frame) noexcept
+    {
+        return anyBlinks(frame.cells) || anyBlinks(frame.annotations)
+               || std::ranges::any_of(frame.lines,
+                                      [](RenderLine const& line) {
+                                          return blinks(line.textAttributes) || blinks(line.fillAttributes);
+                                      })
+               || (frame.stickyHeader
+                   && (anyBlinks(frame.stickyHeader->cells) || anyBlinks(frame.stickyHeader->chip)));
+    }
+} // namespace
+
+void Terminal::fillRecordedFrame(RenderBuffer& output, StateLockHeld lock)
+{
+    auto const build = [&] {
+        // Read before the build: what changes while it runs then differs from what is recorded.
+        auto const inputs = frameInputs();
+        fillRenderFrame(output, true);
+        auto const index = &output == &_renderBuffer.buffers[1] ? 1U : 0U;
+        _frameRecords.at(index) =
+            FrameRecord { .inputs = inputs, .blinks = isBlinkOnScreen() || drawsBlinkingCell(output) };
+    };
+    if (lock == StateLockHeld::Yes)
+    {
+        build();
+        return;
+    }
+    auto const _ = std::lock_guard { _frameStateLock };
+    build();
+}
+
+Terminal::FrameInputs Terminal::frameInputs() const noexcept
+{
+    auto const blinkStyle = _settings.blinkStyle.get();
+    auto const cursorDisplay = _settings.cursorDisplay.get();
+    auto const classicBlinkPhases =
+        blinkStyle == BlinkStyle::Classic
+            ? static_cast<uint8_t>((blinkState() > 0.5f ? 1U : 0U) | (rapidBlinkState() > 0.5f ? 2U : 0U))
+            : uint8_t { 0 };
+    auto const wallMinute =
+        _statusDisplayType == StatusDisplayType::Indicator
+            ? chrono::floor<chrono::minutes>(_clocks.wall.now()).time_since_epoch().count()
+            : int64_t { 0 };
+    return FrameInputs {
+        .stateGeneration = _stateGeneration.load(std::memory_order_relaxed),
+        .modes = _modes.fingerprint(),
+        .cursorBlink = cursorDisplay == CursorDisplay::Blink ? cursorBlink().phase : CursorBlinkPhase::Shown,
+        .classicBlinkPhases = classicBlinkPhases,
+        .wallMinute = wallMinute,
+        .focused = _focused,
+        .hoveringHyperlink = _hoveringHyperlinkId.load(),
+        .hoveringLink = _hoveringLinkId.load(),
+        .replicaRole = _replicaRole.load(std::memory_order_acquire),
+        // Guarded, and each change of them counted as the hold that made it lets go; compared as well, as
+        // they cost nothing to, and a frame's hover depends on them alone.
+        .pointer = _currentMousePosition,
+        .pointerPlacement = _pointerPlacement,
+        .scrollOffset = _viewport.scrollOffset(),
+        .statusDisplayPosition = _settings.statusDisplayPosition.get(),
+        .cursorDisplay = cursorDisplay,
+        .blinkStyle = blinkStyle,
+        .cursorBlinkInterval = _settings.cursorBlinkInterval.get(),
+    };
+}
+
+bool Terminal::isFrontBufferCurrent() const
+{
+    // A frame still to swap in, new output, or a frame held back: the refresh goes on as it always did.
+    if (_renderBuffer.state.load() != RenderBufferState::WaitingForRefresh || _screenDirty.load()
+        || isRenderingSuppressed())
+        return false;
+
+    auto const& front = _frameRecords.at((_renderBuffer.currentBackBufferIndex.load() + 1) % 2);
+    if (!front)
+        return false;
+
+    // What moves with the time, or is due by it, is built afresh on every frame, as it always was: an
+    // animation, a glide, a running command's time, a fading blink, a link scan, a kitty animation's next
+    // frame, a status line command to run again, the extension events to replay.
+    auto const now = currentTime();
+    auto const due = [now](std::chrono::steady_clock::time_point deadline) {
+        return deadline <= now;
+    };
+    if (_cursorMotion.active || _screenTransition.active || _lineFlash.active
+        || _isGliding.load(std::memory_order_relaxed)
+        || _runningStatus.load(std::memory_order_relaxed) == RunningStatus::Shown
+        || (front->blinks && _settings.blinkStyle.get() != BlinkStyle::Classic)
+        || due(_linkScanDue.load(std::memory_order_relaxed))
+        || kittyAnimationDue().transform(due).value_or(false)
+        || _extensionReplay.load(std::memory_order_acquire) != 0)
+        return false;
+    if (_statusDisplayType == StatusDisplayType::Indicator && _statusLineCommands)
+        if (auto const next = _statusLineCommands->nextDue(now);
+            next && *next <= chrono::milliseconds::zero())
+            return false;
+
+    return front->inputs == frameInputs();
 }
 
 template <std::invocable<RenderBuffer&> Fill>
@@ -1301,7 +1436,7 @@ InputMethodData Terminal::inputMethodData() const
 
 void Terminal::fillRenderBuffer(RenderBuffer& output, bool includeSelection)
 {
-    auto const _ = std::lock_guard { _ownStateLock };
+    auto const _ = std::lock_guard { _frameStateLock };
     fillRenderFrame(output, includeSelection);
 }
 
@@ -1370,6 +1505,8 @@ void Terminal::fillRenderBufferInternal(RenderBuffer& output, bool includeSelect
     verifyState();
 
     output.clear();
+    // Whichever buffer this builds, what refreshRenderBuffer() recorded no longer says what either shows.
+    _frameRecords = {};
 
     _changes.store(0);
     ++_lastFrameID;
@@ -1463,7 +1600,11 @@ void Terminal::fillRenderBufferInternal(RenderBuffer& output, bool includeSelect
     // A query the highlighter found too complex to match is ended here, under the lock this pass holds, so
     // the next frame runs no matcher at all and the find bar can say why (R-f).
     if (auto const failure = builder.searchFailure())
+    {
         endSearchQuery(*failure);
+        // This frame drew the query it ended; the next one draws none.
+        _stateGeneration.fetch_add(1, std::memory_order_relaxed);
+    }
 
     // After both branches: the gutter and the fold labels belong to the main display whichever page it is
     // showing, and each is a no-op on a page folding does not apply to.
@@ -1819,11 +1960,20 @@ void Terminal::updateIndicatorStatusLine()
         verifyState();
     } };
 
-    // Prepare old status line's cursor position and some other flags.
-    _indicatorStatusScreen.moveCursorTo({}, {});
-    _indicatorStatusScreen.cursor().graphicsRendition.foregroundColor = colors.foreground;
-    _indicatorStatusScreen.cursor().graphicsRendition.backgroundColor = colors.background;
-    _indicatorStatusScreen.clearLine();
+    // Prepares the row to be written afresh: the cursor home, in the indicator's colours, on a cleared line.
+    auto const clearRow = [&]() {
+        _indicatorStatusScreen.moveCursorTo({}, {});
+        _indicatorStatusScreen.cursor().graphicsRendition.foregroundColor = colors.foreground;
+        _indicatorStatusScreen.cursor().graphicsRendition.backgroundColor = colors.background;
+        _indicatorStatusScreen.clearLine();
+    };
+
+    if (_mirroredIndicatorRow || _takeOverName) [[unlikely]]
+    {
+        // What the template wrote is gone, so the next frame it draws writes the row again.
+        _indicatorStatusLineDrawn.reset();
+        clearRow();
+    }
 
     if (_mirroredIndicatorRow) [[unlikely]]
     {
@@ -1903,35 +2053,63 @@ void Terminal::updateIndicatorStatusLine()
                                   .right = measureSegment(StatusLineSide::Right, fates) },
         columns);
 
-    // Draws the shown items of the segment on @p side, styled; an item's text does not depend on its
-    // neighbours, so they are drawn one by one, and nothing is copied for a line that dropped some.
-    auto const draw = [&](StatusLineSide side) {
+    // The shown items of the segment on @p side, styled; an item's text does not depend on its neighbours, so
+    // they are serialized one by one, and nothing is copied for a line that dropped some.
+    auto const compose = [&](StatusLineSide side) {
         auto text = std::string {};
         auto index = std::size_t { 0 };
         for (auto const& [segmentSide, segment]: sides)
             for (auto const& item: *segment)
                 if (fates[index++] == StatusLineItemFate::Shown && segmentSide == side)
                     text += serializeToVT(*this, std::span { &item, 1 }, Styling::Enabled);
-        writeToScreenInternal(_indicatorStatusScreen, text);
+        return text;
     };
 
-    // The left segment starts in the first column, and one wider than the line is cut at its last.
-    draw(StatusLineSide::Left);
-    if (placement.middleStart)
+    auto drawn = IndicatorStatusLineDrawn {
+        .left = compose(StatusLineSide::Left),
+        .middle = placement.middleStart ? compose(StatusLineSide::Middle) : std::string {},
+        .right = placement.rightStart ? compose(StatusLineSide::Right) : std::string {},
+        .middleStart = placement.middleStart,
+        .rightStart = placement.rightStart,
+        .colors = colors,
+        .pageSize = _indicatorStatusScreen.pageSize(),
+        .modes = _modes.fingerprint(),
+        .revision = 0,
+    };
+
+    // Most frames would write what the row already shows: unless something else changed the row since --
+    // which leaves it dirty, or stamped anew -- it is left as it is, unparsed.
+    auto& row = _indicatorStatusScreen.grid().lineAt(LineOffset(0));
+    if (_indicatorStatusLineDrawn && !row.isDirty())
     {
-        _indicatorStatusScreen.moveCursorToColumn(*placement.middleStart);
-        draw(StatusLineSide::Middle);
+        drawn.revision = row.revision();
+        if (drawn == *_indicatorStatusLineDrawn)
+            return;
     }
-    if (placement.rightStart)
+
+    // The left segment starts in the first column, and one wider than the line is cut at its last.
+    clearRow();
+    writeToScreenInternal(_indicatorStatusScreen, drawn.left);
+    if (drawn.middleStart)
     {
-        _indicatorStatusScreen.moveCursorToColumn(*placement.rightStart);
-        draw(StatusLineSide::Right);
+        _indicatorStatusScreen.moveCursorToColumn(*drawn.middleStart);
+        writeToScreenInternal(_indicatorStatusScreen, drawn.middle);
+    }
+    if (drawn.rightStart)
+    {
+        _indicatorStatusScreen.moveCursorToColumn(*drawn.rightStart);
+        writeToScreenInternal(_indicatorStatusScreen, drawn.right);
     }
 
     // What the template printed may reset its rendition -- a {Command}'s output and an {Extension}'s text are
     // written as printed, SGR and all -- which leaves the default colours on the cells after it. Those are
     // the indicator's, not the main page's.
     _indicatorStatusScreen.grid().lineAt(LineOffset(0)).resolveDefaultColors(colors);
+
+    // Stamped, so that the next frame can tell whether anything but this wrote the row meanwhile.
+    _indicatorStatusScreen.grid().finalizeRevisions();
+    drawn.revision = _indicatorStatusScreen.grid().lineAt(LineOffset(0)).revision();
+    _indicatorStatusLineDrawn = std::move(drawn);
 }
 
 void Terminal::autoScrollToBottomIfEnabled()
@@ -2024,11 +2202,13 @@ void Terminal::OwnStateLock::lock() const
 
 void Terminal::OwnStateLock::unlock() const
 {
-    _terminal->releaseOwnState();
+    _terminal->releaseOwnState(_change);
 }
 
-void Terminal::releaseOwnState()
+void Terminal::releaseOwnState(StateChange change)
 {
+    if (change == StateChange::Possible)
+        _stateGeneration.fetch_add(1, std::memory_order_relaxed);
     // Taken while the lock is still held, as it is written under it.
     auto const owed = std::exchange(_owedFlush, OwedFlush::None);
     releaseState();
@@ -2043,6 +2223,8 @@ bool Terminal::OwnStateLock::try_lock() const // NOLINT(readability-identifier-n
 
 void Terminal::unlock() noexcept
 {
+    // A frontend's hold may have changed anything a frame shows.
+    _stateGeneration.fetch_add(1, std::memory_order_relaxed);
     // Taken while the lock is still held, as it is written under it.
     auto const heldBack = std::exchange(_outsideStateLock, {});
     releaseState();
@@ -7150,6 +7332,7 @@ void Terminal::publishActiveContext() noexcept
         page->setActiveContextId(id);
     _hostWritableStatusLineScreen.setActiveContextId(id);
     _indicatorStatusScreen.setActiveContextId(id);
+    _indicatorStatusLineDrawn.reset();
 }
 
 void Terminal::adoptContext(TerminalContext record)
@@ -7834,15 +8017,22 @@ void Terminal::refreshGitHead()
     if (!_gitHead || !containsItem<StatusLineDefinitions::Git>(_indicatorStatusLineDefinition))
         return;
     // Only a directory provably on this machine: another machine's path names another repository, or none.
-    _gitHead->refresh(
-        resolveWorkingDirectory(CwdPurpose::OpenLocally)
-            .and_then([](ResolvedWorkingDirectory const& resolved) -> std::optional<std::filesystem::path> {
-                // A path this platform cannot spell has no branch rather than a wrong one.
-                auto path = core::pathFromUtf8(resolved.path);
-                if (!path)
-                    return std::nullopt;
-                return *std::move(path);
-            }));
+    auto directory =
+        resolveWorkingDirectory(CwdPurpose::OpenLocally).transform([](ResolvedWorkingDirectory&& resolved) {
+            return std::move(resolved.path);
+        });
+    // Every frame asks, and the answer seldom changes: the same directory, still fresh, is not spelled as a
+    // path again.
+    if (directory == _gitHeadDirectory && _gitHead->isFresh())
+        return;
+    _gitHead->refresh(directory.and_then([](std::string const& utf8) -> std::optional<std::filesystem::path> {
+        // A path this platform cannot spell has no branch rather than a wrong one.
+        auto path = core::pathFromUtf8(utf8);
+        if (!path)
+            return std::nullopt;
+        return *std::move(path);
+    }));
+    _gitHeadDirectory = std::move(directory);
 }
 
 optional<ResolvedWorkingDirectory> Terminal::resolveWorkingDirectory(CwdPurpose purpose) const
@@ -8597,6 +8787,7 @@ void Terminal::hardReset()
     _savedCursorPage = NoSavedCursorPages; // DEC STD 070 DECSC: on reset the save buffer's page is 1
     _hostWritableStatusLineScreen.hardReset();
     _indicatorStatusScreen.hardReset();
+    _indicatorStatusLineDrawn.reset();
     // Every page's animations went with their images; showPage() above republished only if the page changed.
     publishKittyAnimationDeadline(nullopt);
 
@@ -8913,6 +9104,7 @@ void Terminal::applyPageSizeToMainDisplay(ScreenType screenType)
     auto const statusLinePageSize = PageSize { StatusLineHeight, _settings.pageSize.columns };
     _hostWritableStatusLineScreen.applyPageSizeToMainDisplay(statusLinePageSize);
     _indicatorStatusScreen.applyPageSizeToMainDisplay(indicatorStatusLinePageSize());
+    _indicatorStatusLineDrawn.reset();
 
     // adjust margins for statuslines as well
     auto const statuslineMargin =

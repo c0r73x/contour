@@ -344,6 +344,12 @@ void GitHeadCache::refresh(std::optional<std::filesystem::path> const& directory
     (void) State::lookUp(_state);
 }
 
+bool GitHeadCache::isFresh() const
+{
+    auto const lock = std::scoped_lock { _state->mutex };
+    return _state->freshness == GitHeadFreshness::Fresh;
+}
+
 std::string GitHeadCache::branch() const
 {
     auto const lock = std::scoped_lock { _state->mutex };

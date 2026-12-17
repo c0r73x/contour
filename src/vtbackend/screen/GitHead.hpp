@@ -208,6 +208,10 @@ class GitHeadCache
     /// @param directory The directory whose repository to show; nullopt for none (no branch, at once).
     void refresh(std::optional<std::filesystem::path> const& directory);
 
+    /// @return Whether the last refresh() still stands: nothing invalidated it since, so another
+    ///         refresh() for the same directory would start no lookup.
+    [[nodiscard]] bool isFresh() const;
+
     /// @return The last answer, made safe to show; empty for none.
     [[nodiscard]] std::string branch() const;
 

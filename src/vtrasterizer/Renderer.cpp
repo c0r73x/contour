@@ -761,7 +761,17 @@ bool Renderer::renderImpl(vtbackend::Terminal& terminal, bool pressure)
     // Under the same lock, the terminal learns how wide its pills are in the face this renderer draws them
     // in -- measured once per font and chip metrics, and taken only where they changed.
     auto const& labelMetrics = _chipRenderer.labelMetrics();
-    _pageBackground = terminal.runUnderStateLock([&] {
+    // Read under the lock as a reader takes it, which counts as no change, so that a frame that changes
+    // nothing lets the terminal draw its last one again (@see Terminal::refreshRenderBuffer()). The lock that
+    // changes is taken only where the metrics did.
+    auto const unchangedBackground = [&]() -> std::optional<vtbackend::RGBColor> {
+        auto const& reader = std::as_const(terminal);
+        auto const _ = std::scoped_lock { reader };
+        if (reader.pillLabelMetrics() != labelMetrics)
+            return std::nullopt;
+        return reader.colorPalette().defaultBackground;
+    }();
+    _pageBackground = unchangedBackground ? *unchangedBackground : terminal.runUnderStateLock([&] {
         terminal.setPillLabelMetrics(labelMetrics);
         return terminal.colorPalette().defaultBackground;
     });

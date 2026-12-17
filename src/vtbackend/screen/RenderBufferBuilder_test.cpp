@@ -289,8 +289,9 @@ TEST_CASE("RenderBufferBuilder.hoverFollowsTheContentUnderAStillPointer", "[rend
     REQUIRE(roleAt(1) == LinkDecorationRole::Normal);
 
     // One row back into the history: "h2" is under the pointer now, A has moved to row 1, B to row 2.
-    // No pointer event came, yet A is not hovered any more.
-    REQUIRE(mock.terminal.viewport().scrollUp(LineCount(1)));
+    // No pointer event came, yet A is not hovered any more. Scrolled under the state lock, as a frontend
+    // scrolls.
+    REQUIRE(core::locked(mock.terminal, [&] { return mock.terminal.viewport().scrollUp(LineCount(1)); }));
     CHECK(roleAt(1) == LinkDecorationRole::Normal);
     CHECK(roleAt(2) == LinkDecorationRole::Normal);
 
@@ -300,7 +301,7 @@ TEST_CASE("RenderBufferBuilder.hoverFollowsTheContentUnderAStillPointer", "[rend
                                      PixelCoordinate {},
                                      false);
     REQUIRE(roleAt(1) == LinkDecorationRole::Hover); // A
-    REQUIRE(mock.terminal.viewport().scrollDown(LineCount(1)));
+    REQUIRE(core::locked(mock.terminal, [&] { return mock.terminal.viewport().scrollDown(LineCount(1)); }));
     CHECK(roleAt(0) == LinkDecorationRole::Normal); // A
     CHECK(roleAt(1) == LinkDecorationRole::Hover);  // B
 }
@@ -325,12 +326,16 @@ TEST_CASE("RenderBufferBuilder.anEvictedLinkIsNotDecorated", "[renderbuffer][lin
     REQUIRE(cells.at(0).linkRole == LinkDecorationRole::Normal);
     REQUIRE(cells.at(4).linkRole == LinkDecorationRole::Normal);
 
-    // Fill the cache; the one more link pushes out the least recently used, which is "old".
+    // Fill the cache; the one more link pushes out the least recently used, which is "old". Under the state
+    // lock, as the parser thread stores a link.
     auto& cache = mock.terminal.hyperlinks().cache;
     auto fillers = std::views::iota(size_t { 0 }, cache.capacity() - cache.size() + 1);
-    for (auto const index: fillers)
-        cache.emplace(HyperlinkId { static_cast<uint16_t>(10000 + index) },
-                      std::make_shared<HyperlinkInfo>(HyperlinkInfo { .userId = {}, .uri = "x:" }));
+    {
+        auto const _ = std::scoped_lock { mock.terminal };
+        for (auto const index: fillers)
+            cache.emplace(HyperlinkId { static_cast<uint16_t>(10000 + index) },
+                          std::make_shared<HyperlinkInfo>(HyperlinkInfo { .userId = {}, .uri = "x:" }));
+    }
     REQUIRE_FALSE(cache.contains(oldLink));
     REQUIRE(cache.contains(keptLink));
 

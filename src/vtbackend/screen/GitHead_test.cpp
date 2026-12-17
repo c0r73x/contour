@@ -161,6 +161,26 @@ TEST_CASE("GitHeadCache.isStaleUntilInvalidated", "[git]")
     CHECK(cache.branch().empty());
 }
 
+TEST_CASE("GitHeadCache.isFreshFromARefreshUntilInvalidated", "[git]")
+{
+    // What lets a frame skip asking again: fresh once asked, whether or not the lookup has answered, and
+    // stale again once a command may have moved the branch.
+    auto fixture = GitFixture {};
+    fixture.files.addFile("/r/.git/HEAD", "ref: refs/heads/main\n");
+    auto& cache = fixture.cache;
+
+    CHECK(!cache.isFresh());
+    cache.refresh(std::filesystem::path { "/r" });
+    CHECK(cache.isFresh());
+    fixture.executor.drain();
+    CHECK(cache.isFresh());
+
+    cache.invalidate();
+    CHECK(!cache.isFresh());
+    cache.refresh(std::nullopt);
+    CHECK(cache.isFresh());
+}
+
 TEST_CASE("GitHeadCache.answersTheLatestQuestion", "[git]")
 {
     auto fixture = GitFixture {};

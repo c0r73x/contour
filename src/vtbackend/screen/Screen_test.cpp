@@ -3747,11 +3747,15 @@ std::set<std::pair<int, int>> highlightedCells(MockTerm<>& mock, std::u32string 
                                                   .foregroundAlpha = 1.0f,
                                                   .background = Matched,
                                                   .backgroundAlpha = 1.0f };
-    mock.terminal.colorPalette().searchHighlight = paint;
-    mock.terminal.colorPalette().searchHighlightFocused = paint;
-    // An error is no failure here: a pattern that does not compile paints no cell, which is the answer.
-    std::ignore = mock.terminal.setNewSearchTerm(std::move(needle), SearchOrigin::Typed);
-    mock.terminal.refreshRenderBuffer(true);
+    // Under the state lock, as a frontend searches.
+    {
+        auto const _ = std::scoped_lock { mock.terminal };
+        mock.terminal.colorPalette().searchHighlight = paint;
+        mock.terminal.colorPalette().searchHighlightFocused = paint;
+        // An error is no failure here: a pattern that does not compile paints no cell, which is the answer.
+        std::ignore = mock.terminal.setNewSearchTerm(std::move(needle), SearchOrigin::Typed);
+    }
+    mock.terminal.refreshRenderBuffer();
 
     auto cells = std::set<std::pair<int, int>> {};
     for (auto const& cell: mock.terminal.renderBuffer().get().cells)

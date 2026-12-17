@@ -4597,6 +4597,113 @@ TEST_CASE("Terminal.indicatorStatusLine.theMiddleSegmentLeavesTheLeftOneWhole", 
     CHECK(terminal.indicatorStatusLineDisplay().grid().lineText(LineOffset(0)) == line);
 }
 
+namespace
+{
+/// The indicator status line's row, as the terminal last left it.
+vtbackend::Line const& indicatorRow(vtbackend::Terminal const& terminal)
+{
+    return terminal.indicatorStatusLineDisplay().grid().lineAt(LineOffset(0));
+}
+
+/// What changes between two frames of an indicator status line showing "{Clock} {Title}".
+enum class IndicatorChange : uint8_t
+{
+    ClockMinute, ///< The wall clock enters the next minute.
+    Title,       ///< The host sets another window title.
+    Focus,       ///< The window loses focus, which recolours the line.
+    InputMode,   ///< Vi normal mode is entered, which recolours the line.
+    AutoWrap,    ///< DECAWM is reset, which the line is written under.
+    Resize,      ///< The page grows a column.
+};
+} // namespace
+
+TEST_CASE("Terminal.indicatorStatusLine.anUnchangedLineIsNotWrittenAgain", "[terminal][statusline]")
+{
+    // A frame whose line would read as the last one did leaves the row alone: no clear, no parse. The row's
+    // revision, stamped each time it is written, tells.
+    auto mc = MockTerm { PageSize { LineCount(4), ColumnCount(20) } };
+    auto& terminal = mc.terminal;
+    terminal.setStatusLineDefinition(vtbackend::parseStatusLineDefinition("{Clock} {Title}", "", "R"));
+    terminal.setStatusDisplay(vtbackend::StatusDisplayType::Indicator);
+    terminal.refreshRenderBuffer();
+    auto const revision = indicatorRow(terminal).revision();
+    auto const text = indicatorRow(terminal).toUtf8Trimmed();
+    REQUIRE(text.starts_with("00:00"));
+
+    // The main page changes, and the clock moves within the minute: the line reads the same.
+    mc.writeToScreen("hello");
+    mc.wallClock.advance(30s);
+    terminal.refreshRenderBuffer();
+    mc.writeToScreen(" world");
+    terminal.refreshRenderBuffer();
+
+    CHECK(!indicatorRow(terminal).isDirty());
+    CHECK(indicatorRow(terminal).revision() == revision);
+    CHECK(indicatorRow(terminal).toUtf8Trimmed() == text);
+}
+
+TEST_CASE("Terminal.indicatorStatusLine.aChangeIsDrawnOnTheNextFrame", "[terminal][statusline]")
+{
+    // Whatever the line is written from -- an item's text, its colours, the modes it is written under, its
+    // size -- changes what the next frame writes.
+    auto const change = GENERATE(IndicatorChange::ClockMinute,
+                                 IndicatorChange::Title,
+                                 IndicatorChange::Focus,
+                                 IndicatorChange::InputMode,
+                                 IndicatorChange::AutoWrap,
+                                 IndicatorChange::Resize);
+    INFO(std::format("change {}", static_cast<int>(change)));
+    auto mc = MockTerm { PageSize { LineCount(4), ColumnCount(20) } };
+    auto& terminal = mc.terminal;
+    if (!terminal.focused())
+        std::ignore = terminal.sendFocusInEvent(); // an unfocused line wears one colour in every mode
+    // The default palette gives every state one colour; told apart, a recolouring shows.
+    terminal.colorPalette().indicatorStatusLineInactive.background = vtbackend::RGBColor { 0x11, 0x11, 0x11 };
+    terminal.colorPalette().indicatorStatusLineNormalMode.background =
+        vtbackend::RGBColor { 0x22, 0x22, 0x22 };
+    terminal.setStatusLineDefinition(vtbackend::parseStatusLineDefinition("{Clock} {Title}", "", ""));
+    terminal.setStatusDisplay(vtbackend::StatusDisplayType::Indicator);
+    terminal.refreshRenderBuffer();
+    auto const revision = indicatorRow(terminal).revision();
+    auto const& palette = terminal.colorPalette();
+    REQUIRE(terminal.indicatorStatusLineDisplay().at(LineOffset(0), ColumnOffset(0)).backgroundColor()
+            == vtbackend::Color(palette.indicatorStatusLineInsertMode.background));
+
+    auto expectedText = std::string { "00:00" };
+    auto expectedColors = palette.indicatorStatusLineInsertMode;
+    switch (change)
+    {
+        case IndicatorChange::ClockMinute:
+            mc.wallClock.advance(1min);
+            expectedText = "00:01";
+            break;
+        case IndicatorChange::Title:
+            mc.writeToScreen("\033]2;shell\033\\");
+            expectedText = "00:00 shell";
+            break;
+        case IndicatorChange::Focus:
+            std::ignore = terminal.sendFocusOutEvent();
+            expectedColors = palette.indicatorStatusLineInactive;
+            break;
+        case IndicatorChange::InputMode:
+            terminal.inputHandler().setMode(vtbackend::ViMode::Normal);
+            expectedColors = palette.indicatorStatusLineNormalMode;
+            break;
+        case IndicatorChange::AutoWrap: mc.writeToScreen("\033[?7l"); break;
+        case IndicatorChange::Resize:
+            // Under the state lock, as a frontend resizes.
+            core::locked(terminal,
+                         [&] { terminal.resizeScreen(PageSize { LineCount(4), ColumnCount(21) }); });
+            break;
+    }
+    terminal.refreshRenderBuffer();
+
+    CHECK(indicatorRow(terminal).revision() != revision);
+    CHECK(indicatorRow(terminal).toUtf8Trimmed() == expectedText);
+    CHECK(terminal.indicatorStatusLineDisplay().at(LineOffset(0), ColumnOffset(0)).backgroundColor()
+          == vtbackend::Color(expectedColors.background));
+}
+
 TEST_CASE("Terminal.historyEviction.theOldestScrollbackLineIsAlwaysAPrompt", "[terminal][history-eviction]")
 {
     // What the issue actually asks for, driven end to end through real OSC 133 sequences.
@@ -6481,4 +6588,128 @@ TEST_CASE("Terminal.userVar", "[terminal][uservar]")
         mock.writeToScreen("\033c");
         CHECK(terminal.userVar("foo") == "bar"sv);
     }
+}
+
+namespace
+{
+/// What changes between two paints in Terminal.renderBuffer.aChangeIsBuiltOnTheNextPaint.
+enum class PaintChange : uint8_t
+{
+    WrittenText,
+    MovedCursor,
+    CursorBlinkPhase,
+    TextBlinkPhase,
+    Selection,
+    ScrolledViewport,
+    Focus,
+    Resize,
+    Palette,
+    Search,
+    InputMode,
+};
+
+/// The text on @p terminal's front buffer, every cell's codepoints in order.
+std::u32string frontBufferText(vtbackend::Terminal const& terminal)
+{
+    auto text = std::u32string {};
+    for (auto const& cell: terminal.renderBuffer().get().cells)
+        text += cell.codepoints;
+    return text;
+}
+} // namespace
+
+TEST_CASE("Terminal.renderBuffer.aPaintThatChangesNothingKeepsTheFrontBuffer", "[terminal][renderbuffer]")
+{
+    // A paint of another pane, of the window's chrome, of the reader that only looks: nothing the front
+    // buffer was built from changed, so it is drawn again as it is, not built again.
+    auto mc = MockTerm { PageSize { LineCount(4), ColumnCount(20) }, LineCount(10) };
+    auto& terminal = mc.terminal;
+    mc.writeToScreen("hello");
+    REQUIRE(terminal.refreshRenderBuffer());
+    auto const frame = terminal.lastFrameID();
+
+    CHECK(terminal.refreshRenderBuffer());
+    CHECK(terminal.lastFrameID() == frame);
+
+    // Time going by draws nothing new on a page with nothing that moves with it.
+    terminal.tick(10ms);
+    {
+        auto const reader = std::scoped_lock { std::as_const(terminal) };
+    }
+    CHECK(terminal.refreshRenderBuffer());
+    CHECK(terminal.lastFrameID() == frame);
+    CHECK(frontBufferText(terminal).starts_with(U"hello"));
+}
+
+TEST_CASE("Terminal.renderBuffer.aChangeIsBuiltOnTheNextPaint", "[terminal][renderbuffer]")
+{
+    using namespace vtbackend;
+    auto const change = GENERATE(PaintChange::WrittenText,
+                                 PaintChange::MovedCursor,
+                                 PaintChange::CursorBlinkPhase,
+                                 PaintChange::TextBlinkPhase,
+                                 PaintChange::Selection,
+                                 PaintChange::ScrolledViewport,
+                                 PaintChange::Focus,
+                                 PaintChange::Resize,
+                                 PaintChange::Palette,
+                                 PaintChange::Search,
+                                 PaintChange::InputMode);
+    INFO(std::format("change {}", static_cast<int>(change)));
+    auto mc = MockTerm { PageSize { LineCount(4), ColumnCount(20) }, LineCount(10) };
+    auto& terminal = mc.terminal;
+    mc.writeToScreen("a\r\nb\r\nc\r\nd\r\ne");
+    // What only moves with the time moves only where it is on: one blinker at a time.
+    if (change == PaintChange::CursorBlinkPhase)
+    {
+        auto const _ = std::scoped_lock { terminal };
+        terminal.setCursorDisplay(CursorDisplay::Blink);
+    }
+    if (change == PaintChange::TextBlinkPhase)
+    {
+        terminal.settings().blinkStyle = BlinkStyle::Classic;
+        mc.writeToScreen("\033[5mB\033[m");
+    }
+    REQUIRE(terminal.refreshRenderBuffer());
+    REQUIRE(terminal.refreshRenderBuffer());
+    auto const frame = terminal.lastFrameID();
+
+    switch (change)
+    {
+        case PaintChange::WrittenText: mc.writeToScreen("x"); break;
+        case PaintChange::MovedCursor: mc.writeToScreen("\033[2;3H"); break;
+        case PaintChange::CursorBlinkPhase:
+        case PaintChange::TextBlinkPhase:
+            // Advanced lock-free, by the display's tick: half the slow blinker's period, and past the
+            // cursor's interval.
+            terminal.tick(500ms);
+            break;
+        case PaintChange::Selection:
+            selectColumns(terminal, LineOffset(0), ColumnOffset(0), ColumnOffset(3));
+            break;
+        case PaintChange::ScrolledViewport:
+            REQUIRE(core::locked(terminal, [&] { return terminal.viewport().scrollUp(LineCount(1)); }));
+            break;
+        case PaintChange::Focus:
+            std::ignore = terminal.focused() ? terminal.sendFocusOutEvent() : terminal.sendFocusInEvent();
+            break;
+        case PaintChange::Resize:
+            core::locked(terminal,
+                         [&] { terminal.resizeScreen(PageSize { LineCount(4), ColumnCount(21) }); });
+            break;
+        case PaintChange::Palette:
+            core::locked(terminal,
+                         [&] { terminal.colorPalette().defaultBackground = RGBColor { 0x12, 0x34, 0x56 }; });
+            break;
+        case PaintChange::Search:
+            core::locked(terminal,
+                         [&] { std::ignore = terminal.setNewSearchTerm(U"c", SearchOrigin::Typed); });
+            break;
+        case PaintChange::InputMode:
+            core::locked(terminal, [&] { terminal.inputHandler().setMode(ViMode::Normal); });
+            break;
+    }
+    std::ignore = terminal.refreshRenderBuffer();
+
+    CHECK(terminal.lastFrameID() != frame);
 }

@@ -721,6 +721,7 @@ void Terminal::commitRestore(TerminalState const& state,
         _pages[index]->commitRestore(std::move(screens[index]));
     _hostWritableStatusLineScreen.commitRestore(std::move(screens[_pages.size()]));
     _indicatorStatusScreen.commitRestore(std::move(screens[_pages.size() + 1]));
+    _indicatorStatusLineDrawn.reset();
 
     auto const& paging = state.paging;
     _cursorPage = paging.cursorPage;
