@@ -6,6 +6,7 @@
 #include <vtbackend/grid/Grid.hpp>
 #include <vtbackend/grid/LineSoA.hpp>
 #include <vtbackend/links/ScanText.hpp>
+#include <vtbackend/screen/LinkDetector.hpp>
 
 #include <libunicode/case_mapping.h>
 #include <libunicode/normalization.h>
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string_view>
@@ -240,6 +242,11 @@ namespace detail
         std::wstring units;                   ///< The text, in the regex engine's units.
         std::vector<SearchSubjectCell> cells; ///< Every cell that spelled units, in order.
         std::size_t segmentCells = 0; ///< How many of @ref cells are the segment's; a match begins in those.
+        std::size_t rowsRead = 0;     ///< How many rows were read, from the segment's top row on.
+        /// The row, relative to the segment's top, that ended the read past the segment before its lookahead
+        /// was spent: one that is no continuation, or the row below the page's bottom; none when the
+        /// lookahead was spent, or there was none.
+        std::optional<std::size_t> endedAt;
     };
 } // namespace detail
 
@@ -328,18 +335,34 @@ namespace
             }
         };
 
+        auto const relativeRow = [&segment](int row) {
+            return static_cast<std::size_t>(row - unbox<int>(segment.first));
+        };
         for (auto const row: std::views::iota(unbox<int>(segment.first), unbox<int>(segment.last) + 1))
             appendRow(LineOffset(row));
         subject.segmentCells = subject.cells.size();
+        subject.rowsRead = relativeRow(unbox<int>(segment.last)) + 1;
 
         // Each cell spells at least one unit, so as many cells as the needle has units are all it can reach.
+        // A read the page's bottom cut short ends at the row below it: one scrolled onto the page later may
+        // continue the segment.
         auto const lastPageLine = boxed_cast<LineOffset>(grid.pageSize().lines) - 1;
+        if (lookahead > 0)
+            subject.endedAt = relativeRow(unbox<int>(lastPageLine) + 1);
         for (auto const row: std::views::iota(unbox<int>(segment.last) + 1, unbox<int>(lastPageLine) + 1))
         {
-            if (!grid.isLineWrapped(LineOffset(row))
-                || subject.cells.size() - subject.segmentCells >= lookahead)
+            if (subject.cells.size() - subject.segmentCells >= lookahead)
+            {
+                subject.endedAt = std::nullopt;
                 break;
+            }
+            if (!grid.isLineWrapped(LineOffset(row)))
+            {
+                subject.endedAt = relativeRow(row);
+                break;
+            }
             appendRow(LineOffset(row));
+            subject.rowsRead = relativeRow(row) + 1;
         }
 
         subject.units.resize(textUnits);
@@ -530,44 +553,57 @@ namespace
     }
 } // namespace
 
+bool SearchMatchMemo::holdsFor(Entry const& entry, Grid const& grid, SearchSegment segment) noexcept
+{
+    if (static_cast<std::size_t>(unbox<int>(segment.last) - unbox<int>(segment.first)) + 1
+        != entry.segmentRows)
+        return false;
+    // The memo is cleared when the page size changes, so every row read then is on the page now too; the
+    // stable ids run on from the top row's, so the same top row means the same rows below it.
+    auto const lastPageLine = boxed_cast<LineOffset>(grid.pageSize().lines) - 1;
+    auto const rowAt = [&](std::size_t relative) {
+        return segment.first + LineOffset::cast_from(relative);
+    };
+    for (auto const relative: std::views::iota(std::size_t { 0 }, entry.revisions.size()))
+    {
+        auto const row = rowAt(relative);
+        if (row > lastPageLine || !isUnchangedSinceScan(grid.lineAt(row), entry.revisions[relative]))
+            return false;
+    }
+    if (!entry.endedAt)
+        return true;
+    // The row that ended the read must still end it: on the page, no continuation; past it, still past it.
+    auto const ended = rowAt(*entry.endedAt);
+    return ended > lastPageLine || !grid.isLineWrapped(ended);
+}
+
 std::expected<std::vector<CellLocationRange>, SearchPatternError> SearchMatchMemo::matchesIn(
     std::shared_ptr<SearchQuery const> const& query, Grid const& grid, SearchSegment segment)
 {
-    // A literal's cost grows with its subject alone, no faster than reading it to compare would.
-    if (query->segmentCells() != RegexSegmentCells)
-        return query->matchesIn(grid, segment);
-
-    if (query != _query || grid.generation() != _generation)
+    if (query != _query || &grid != _grid || grid.generation() != _generation || grid.pageSize() != _pageSize)
     {
         _query = query;
+        _grid = &grid;
         _generation = grid.generation();
+        _pageSize = grid.pageSize();
         _entries.clear();
     }
 
-    auto const subject = query->subjectOf(grid, segment);
-    auto cells = subject.cells;
-    for (auto& cell: cells)
-    {
-        cell.first = relativeTo(cell.first, segment.first);
-        cell.last = relativeTo(cell.last, segment.first);
-    }
-
     auto const firstRow = grid.stableLineIdOf(segment.first);
-    auto const absolute = [&segment](std::vector<CellLocationRange> const& matches) {
-        auto out = matches;
-        for (auto& match: out)
+    auto const entry = std::ranges::find(_entries, firstRow, &Entry::firstRow);
+    if (entry != _entries.end() && holdsFor(*entry, grid, segment))
+    {
+        auto matches = entry->matches;
+        for (auto& match: matches)
         {
             match.first.line += segment.first;
             match.second.line += segment.first;
         }
-        return out;
-    };
-
-    auto const entry = std::ranges::find(_entries, firstRow, &Entry::firstRow);
-    if (entry != _entries.end() && entry->units == subject.units && entry->cells == cells)
-        return absolute(entry->matches);
+        return matches;
+    }
 
     ++_engineRuns;
+    auto const subject = query->subjectOf(grid, segment);
     auto matches = query->matchesOf(subject);
     if (!matches)
         return matches;
@@ -575,15 +611,22 @@ std::expected<std::vector<CellLocationRange>, SearchPatternError> SearchMatchMem
     for (auto& match: relative)
         match = CellLocationRange { .first = relativeTo(match.first, segment.first),
                                     .second = relativeTo(match.second, segment.first) };
+    auto revisions = std::views::iota(std::size_t { 0 }, subject.rowsRead)
+                     | std::views::transform([&](std::size_t relative) {
+                           return grid.lineAt(segment.first + LineOffset::cast_from(relative)).revision();
+                       })
+                     | std::ranges::to<std::vector>();
     if (entry != _entries.end())
         _entries.erase(entry);
     // Bounded: the oldest go first, and a page shows far fewer segments than this.
     if (_entries.size() >= MaxEntries)
         _entries.erase(_entries.begin());
-    _entries.push_back(Entry { .firstRow = firstRow,
-                               .units = subject.units,
-                               .cells = std::move(cells),
-                               .matches = std::move(relative) });
+    _entries.push_back(Entry {
+        .firstRow = firstRow,
+        .segmentRows = static_cast<std::size_t>(unbox<int>(segment.last) - unbox<int>(segment.first)) + 1,
+        .revisions = std::move(revisions),
+        .endedAt = subject.endedAt,
+        .matches = std::move(relative) });
     return matches;
 }
 

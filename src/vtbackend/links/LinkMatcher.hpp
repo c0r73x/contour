@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -50,6 +51,23 @@ enum class PathPatterns : uint8_t
 ///         is no path, then table order, the overlapped ones dropped.
 [[nodiscard]] std::vector<LinkCandidate> findLinks(ScanText const& text,
                                                    LinkPatterns const& patterns,
+                                                   PatternSelection selection,
+                                                   LinkOverlap overlap,
+                                                   PathPatterns paths);
+
+/// As findLinks() above, but only the patterns at @p indices take part, so a scan that wants a few of the
+/// table's patterns does not run the others' regexes only to drop what they find.
+/// @param text One logical line.
+/// @param patterns The table.
+/// @param indices Indices into @p patterns' patterns(), ascending; one out of range is ignored.
+/// @param selection Which of the indexed patterns take part.
+/// @param overlap What to do with overlapping matches.
+/// @param paths Whether the indexed path patterns run.
+/// @return The candidates, as findLinks() above returns them; LinkCandidate::patternIndex still indexes the
+///         whole table.
+[[nodiscard]] std::vector<LinkCandidate> findLinks(ScanText const& text,
+                                                   LinkPatterns const& patterns,
+                                                   std::span<std::size_t const> indices,
                                                    PatternSelection selection,
                                                    LinkOverlap overlap,
                                                    PathPatterns paths);

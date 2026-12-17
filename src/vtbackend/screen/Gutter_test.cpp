@@ -161,6 +161,41 @@ TEST_CASE("Gutter.timestamps.aLayoutCarriesTheFormatItReservedTheWidthOf", "[gut
     CHECK(gutterLayoutFor(GutterSettings { .foldMarkers = true }).timestampFormat.empty());
 }
 
+TEST_CASE("Gutter.layout.theCacheIsTheFreshLayoutAndFollowsTheSettings", "[gutter]")
+{
+    auto cache = GutterLayoutCache {};
+    auto settings = GutterSettings { .foldMarkers = true,
+                                     .exitStatus = false,
+                                     .userMarks = false,
+                                     .lineNumbers = LineNumberMode::Absolute,
+                                     .timestamps = true,
+                                     .timestampFormat = "%H:%M" };
+
+    CHECK(cache.layoutFor(settings) == gutterLayoutFor(settings));
+    CHECK(cache.builds() == 1);
+
+    // Asked again with the same settings, it remembers rather than resolving the format again.
+    CHECK(cache.layoutFor(settings) == gutterLayoutFor(settings));
+    CHECK(cache.builds() == 1);
+
+    // Any change to the settings is a new layout, equal to the fresh one.
+    settings.timestampFormat = "%H:%M:%S";
+    CHECK(cache.layoutFor(settings) == gutterLayoutFor(settings));
+    CHECK(cache.layoutFor(settings).timestampFormat == "%H:%M:%S");
+    CHECK(cache.builds() == 2);
+
+    settings.timestamps = false;
+    CHECK(cache.layoutFor(settings) == gutterLayoutFor(settings));
+    CHECK(cache.layoutFor(settings).timestampFormat.empty());
+    CHECK(cache.builds() == 3);
+
+    settings.lineNumberWidth = 9;
+    auto const widened = cache.layoutFor(settings);
+    CHECK(widened == gutterLayoutFor(settings));
+    CHECK(widened.segment(GutterSegmentKind::LineNumber)->columns == 9);
+    CHECK(cache.builds() == 4);
+}
+
 TEST_CASE("Gutter.timestamps.measuredAtTheLongestMonthToo", "[gutter]")
 {
     // September is the longest month name, as Wednesday is the longest weekday.

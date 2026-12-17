@@ -488,6 +488,34 @@ TEST_CASE("an open hint-mode session survives -- the next filter key selects wha
     CHECK(encoded(restored->terminal.captureState()) == encoded(source->terminal.captureState()));
 }
 
+TEST_CASE("a visible hint session scrolled since its last frame is captured as that frame would scan it",
+          "[TerminalState]")
+{
+    // Output marks a visible session's labels for a re-scan at the next frame; a capture in between holds
+    // what that re-scan finds, not the labels the output scrolled away.
+    auto source = makeTerminal();
+    source->writeToScreen("http://h/a\r\nhttp://h/b\r\nhttp://h/c"sv);
+    source->terminal.activateHintMode(
+        HintModeRequest { .patterns = {}, .action = HintAction::Copy, .scope = HintScope::Visible });
+    REQUIRE(source->terminal.hintMatches().size() == 3);
+    source->writeToScreen("\r\nhttp://h/d\r\n\r\n\r\n"sv);
+
+    auto const stale = source->terminal.captureState();
+    REQUIRE(stale.interaction.hint.has_value());
+    auto const rescanned = source->terminal.hintMatches();
+    CHECK(stale.interaction.hint->matches.size() == rescanned.size());
+    CHECK(std::ranges::find(stale.interaction.hint->matches, "http://h/a", &HintMatch::matchedText)
+          == stale.interaction.hint->matches.end());
+    CHECK(encoded(stale) == encoded(source->terminal.captureState()));
+
+    auto restored = makeTerminal();
+    REQUIRE(restored->terminal.restoreState(throughBytes(stale)).has_value());
+    source->sendCharSequence("a");
+    restored->sendCharSequence("a");
+    CHECK_FALSE(source->clipboardData.empty());
+    CHECK(restored->clipboardData == source->clipboardData);
+}
+
 TEST_CASE("a restored hint session follows scrolling output as the source's does, by its scope",
           "[TerminalState]")
 {

@@ -331,6 +331,21 @@ TEST_CASE("Gutter.terminal.aRowShowsWhenItWasFirstReached", "[gutter]")
     CHECK_FALSE(rows.contains(3)); // never reached
 }
 
+TEST_CASE("Gutter.terminal.aChangedTimestampFormatIsDrawnOnTheNextFrame", "[gutter]")
+{
+    // The layout is remembered across frames; a format changed through settings() must still be the one
+    // the next frame spells.
+    auto mc = MockTerm { PageSize { LineCount(5), ColumnCount(20) } };
+    mc.terminal.settings().gutter =
+        GutterSettings { .foldMarkers = false, .exitStatus = false, .userMarks = false, .timestamps = true };
+    mc.wallClock.advance(10h);
+    mc.writeToScreen("a");
+    CHECK(gutterRows(renderOf(mc.terminal), 9).at(0) == U"10:00:00 ");
+
+    mc.terminal.settings().gutter.timestampFormat = "%H:%M";
+    CHECK(gutterRows(renderOf(mc.terminal), 6).at(0) == U"10:00 ");
+}
+
 TEST_CASE("Gutter.terminal.theAlternateScreenHasAnEmptyGutter", "[gutter]")
 {
     // vim, less and htop own the page: their rows have no history to number, no birth time worth showing

@@ -282,6 +282,16 @@ GutterLayout gutterLayoutFor(GutterSettings const& settings)
     return layout;
 }
 
+GutterLayout const& GutterLayoutCache::layoutFor(GutterSettings const& settings)
+{
+    if (!_entry || _entry->settings != settings)
+    {
+        ++_builds;
+        _entry = Entry { .settings = settings, .layout = gutterLayoutFor(settings) };
+    }
+    return _entry->layout;
+}
+
 BlockRailPresence railPresenceFor(GutterSettings const& settings) noexcept
 {
     return settings.blockColumnForm == BlockColumnForm::Rail && blockColumnWanted(settings)

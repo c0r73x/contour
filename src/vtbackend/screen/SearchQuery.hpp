@@ -226,18 +226,19 @@ class SearchQuery
     std::optional<std::wregex> _regex; ///< Regex: the compiled pattern.
 };
 
-/// A regex's matches per segment, kept while the segment reads as it did when they were found, so a visible
-/// segment that a slow pattern takes long over is matched once rather than on every frame.
+/// A query's matches per segment, kept while every row the matcher read is unchanged since, so a visible
+/// segment is read and matched once rather than on every frame.
 ///
-/// Reading a segment to compare costs as much as reading it to match a literal does; only the regex engine's
-/// own work, which grows faster than its subject, is saved. Not thread-safe: the terminal's lock guards it,
-/// as it guards the grid it reads.
+/// Whether a row is unchanged is told by its revision (Line::revision(), isUnchangedSinceScan()), not by
+/// reading it again: a hit reads no cell. A row written since it was read, or one whose change still awaits
+/// Grid::finalizeRevisions(), is no hit, so a caller that wants hits finalizes the grid first. Not
+/// thread-safe: the terminal's lock guards it, as it guards the grid it reads.
 class SearchMatchMemo
 {
   public:
-    /// @p query's matches in @p segment of @p grid: the remembered ones where the segment's text and layout
-    /// are as they were under the same query, the same grid generation and the same top row; otherwise
-    /// found now and remembered. A literal query is matched every time.
+    /// @p query's matches in @p segment of @p grid: the remembered ones where the rows read for them are
+    /// unchanged under the same query, the same grid, its generation and page size, and the same top row;
+    /// otherwise found now and remembered.
     [[nodiscard]] std::expected<std::vector<CellLocationRange>, SearchPatternError> matchesIn(
         std::shared_ptr<SearchQuery const> const& query, Grid const& grid, SearchSegment segment);
 
@@ -248,24 +249,34 @@ class SearchMatchMemo
         _entries.clear();
     }
 
-    /// @return How often it has run the regex engine rather than remembered: a cost, read by the tests.
+    /// @return How often it has read a segment and run the matcher rather than remembered: a cost, read by
+    ///         the tests.
     [[nodiscard]] std::size_t engineRuns() const noexcept { return _engineRuns; }
 
   private:
     /// One segment's matches, its lines relative to its top row.
     struct Entry
     {
-        int64_t firstRow = 0;                         ///< Its top row's stable id.
-        std::wstring units;                           ///< What the engine read.
-        std::vector<detail::SearchSubjectCell> cells; ///< Which cells spelled which units.
-        std::vector<CellLocationRange> matches;       ///< What it found.
+        int64_t firstRow = 0;                   ///< Its top row's stable id.
+        std::size_t segmentRows = 0;            ///< How many rows the segment spans.
+        std::vector<uint64_t> revisions;        ///< Each row read, from the top row on: its revision then.
+        std::optional<std::size_t> endedAt;     ///< The row, relative, that ended the read past the segment:
+                                                ///< no continuation, or below the page's bottom; none when
+                                                ///< the read did not depend on one.
+        std::vector<CellLocationRange> matches; ///< What it found.
     };
+
+    /// Whether @p entry still holds for @p segment of @p grid: it spans as many rows, and each row it read,
+    /// and the one that ended its read, is as it was.
+    [[nodiscard]] static bool holdsFor(Entry const& entry, Grid const& grid, SearchSegment segment) noexcept;
 
     /// More than a page shows: a page of one-row lines is a few hundred segments at most.
     static constexpr std::size_t MaxEntries = 512;
 
     std::shared_ptr<SearchQuery const> _query;
+    Grid const* _grid = nullptr; ///< Whose rows the entries name: stable ids are per grid.
     uint64_t _generation = 0;
+    PageSize _pageSize {}; ///< A read past the segment stops at the page's bottom.
     std::vector<Entry> _entries;
     std::size_t _engineRuns = 0;
 };

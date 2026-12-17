@@ -228,45 +228,79 @@ std::size_t trimmedLength(std::string_view span) noexcept
     return length;
 }
 
+namespace
+{
+    /// The scan both findLinks() overloads run, over the patterns @p indices names.
+    template <std::ranges::input_range Indices>
+    [[nodiscard]] std::vector<LinkCandidate> findLinksAmong(ScanText const& text,
+                                                            LinkPatterns const& patterns,
+                                                            Indices const& indices,
+                                                            PatternSelection selection,
+                                                            LinkOverlap overlap,
+                                                            PathPatterns paths)
+    {
+        auto candidates = std::vector<LinkCandidate> {};
+        auto const subject = text.text();
+        auto const table = patterns.patterns();
+        for (auto const index: indices)
+        {
+            if (index >= table.size())
+                continue;
+            auto const& pattern = table[index];
+            if (selection == PatternSelection::ClickableOnly
+                && pattern.activation != LinkActivation::Clickable)
+                continue;
+            if (paths == PathPatterns::Excluded && pattern.kind == LinkKind::Path)
+                continue;
+            if (!mayMatch(pattern, subject))
+                continue;
+            try
+            {
+                auto const matches = std::ranges::subrange(
+                    std::cregex_iterator(subject.data(), subject.data() + subject.size(), pattern.regex),
+                    std::cregex_iterator());
+                for (auto const& match: matches)
+                    if (auto candidate = candidateOf(text, pattern, index, match);
+                        candidate
+                        && (selection == PatternSelection::All || candidate->opening == LinkOpening::Allowed))
+                        candidates.push_back(std::move(*candidate));
+            }
+            catch (std::regex_error const& error)
+            {
+                // MSVC throws error_stack / error_complexity on a pathological line: this pattern stops
+                // there, keeping the candidates it found before the throw, and the other patterns still run.
+                // One message per pattern per scan, and only when the category is enabled.
+                terminalLog()("Link pattern '{}' gave up on a line: {}", pattern.name, error.what());
+            }
+        }
+        if (overlap == LinkOverlap::Merge)
+            mergeOverlapping(candidates);
+        return candidates;
+    }
+} // namespace
+
 std::vector<LinkCandidate> findLinks(ScanText const& text,
                                      LinkPatterns const& patterns,
                                      PatternSelection selection,
                                      LinkOverlap overlap,
                                      PathPatterns paths)
 {
-    auto candidates = std::vector<LinkCandidate> {};
-    auto const subject = text.text();
-    for (auto const index: std::views::iota(std::size_t { 0 }, patterns.patterns().size()))
-    {
-        auto const& pattern = patterns.patterns()[index];
-        if (selection == PatternSelection::ClickableOnly && pattern.activation != LinkActivation::Clickable)
-            continue;
-        if (paths == PathPatterns::Excluded && pattern.kind == LinkKind::Path)
-            continue;
-        if (!mayMatch(pattern, subject))
-            continue;
-        try
-        {
-            auto const matches = std::ranges::subrange(
-                std::cregex_iterator(subject.data(), subject.data() + subject.size(), pattern.regex),
-                std::cregex_iterator());
-            for (auto const& match: matches)
-                if (auto candidate = candidateOf(text, pattern, index, match);
-                    candidate
-                    && (selection == PatternSelection::All || candidate->opening == LinkOpening::Allowed))
-                    candidates.push_back(std::move(*candidate));
-        }
-        catch (std::regex_error const& error)
-        {
-            // MSVC throws error_stack / error_complexity on a pathological line: this pattern stops there,
-            // keeping the candidates it found before the throw, and the other patterns still run.
-            // One message per pattern per scan, and only when the category is enabled.
-            terminalLog()("Link pattern '{}' gave up on a line: {}", pattern.name, error.what());
-        }
-    }
-    if (overlap == LinkOverlap::Merge)
-        mergeOverlapping(candidates);
-    return candidates;
+    return findLinksAmong(text,
+                          patterns,
+                          std::views::iota(std::size_t { 0 }, patterns.patterns().size()),
+                          selection,
+                          overlap,
+                          paths);
+}
+
+std::vector<LinkCandidate> findLinks(ScanText const& text,
+                                     LinkPatterns const& patterns,
+                                     std::span<std::size_t const> indices,
+                                     PatternSelection selection,
+                                     LinkOverlap overlap,
+                                     PathPatterns paths)
+{
+    return findLinksAmong(text, patterns, indices, selection, overlap, paths);
 }
 
 } // namespace vtbackend

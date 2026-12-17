@@ -203,6 +203,31 @@ TEST_CASE("HintModeHandler.LabelAssignment.SingleChar", "[hintmode]")
     CHECK(matches[0].start.column == ColumnOffset(6));
 }
 
+TEST_CASE("HintModeHandler.OnlyTheRequestedPatternsMatch", "[hintmode]")
+{
+    // A request naming "url" must not surface the paths and hashes the other built-ins would find,
+    // neither on activation nor on a later rescan of the same area.
+    auto executor = MockExecutor {};
+    auto handler = HintModeHandler { executor };
+    auto const lines = std::vector<std::string> {
+        "edit src/main.cpp at deadbeefcafe1234 or https://example.com",
+    };
+
+    handler.activate(scanArea(lines), urlOnlyPatterns(), HintAction::Copy);
+    REQUIRE(handler.matches().size() == 1);
+    CHECK(handler.matches()[0].matchedText == "https://example.com");
+    CHECK(handler.scanCount() == 1);
+
+    handler.refresh(scanArea(lines));
+    REQUIRE(handler.matches().size() == 1);
+    CHECK(handler.matches()[0].matchedText == "https://example.com");
+    CHECK(handler.scanCount() == 2);
+
+    // The same line with every pattern requested finds more, so the restriction above is real.
+    handler.activate(scanArea(lines), allPatterns(), HintAction::Copy);
+    CHECK(handler.matches().size() > 1);
+}
+
 TEST_CASE("HintModeHandler.LabelAssignment.TwoChar", "[hintmode]")
 {
     auto executor = MockExecutor {};

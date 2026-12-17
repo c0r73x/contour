@@ -38,6 +38,7 @@ void HintModeHandler::restoreState(HintSessionState const& state, HintPatternSet
     _action = state.action;
     _patterns = std::move(patterns);
     _patterns.names = state.patternNames;
+    _patternIndices = patternIndicesOf(_patterns);
     _allMatches = state.matches;
     _filter = state.filter;
     // The filtered list is the labels the filter is a prefix of, whichever way the session got there.

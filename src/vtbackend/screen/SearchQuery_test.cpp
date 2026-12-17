@@ -389,3 +389,31 @@ TEST_CASE("searchQuery.aClassesLeadingCaretIsNoRangeEnd", "[searchquery]")
     CHECK(spansOf(gridOf(mock), 0, U"[^-Z]", InsensitiveRegex) == std::vector<Span> { { 0, 0, 0, 0 } });
     CHECK(SearchQuery::compile(U"[^-!]", RegexOptions, WordDelimiters).has_value());
 }
+
+TEST_CASE("searchQuery.aMemoReadsAgainWhenARowScrollsInBelowALookahead", "[searchquery]")
+{
+    // The second row's "ab" starts a needle whose rest the rows below it spell; the read past the segment
+    // ran into the page's bottom before the needle's length, so a row scrolled in below may complete it.
+    auto const mock = termWith(3, 4, "zzzzzzabcdef");
+    auto& grid = mock->terminal.primaryScreen().grid();
+    auto const query = SearchQuery::compile(U"abcdefgh", {}, WordDelimiters);
+    REQUIRE(query.has_value());
+    auto const shared = std::make_shared<SearchQuery const>(*query);
+    auto memo = vtbackend::SearchMatchMemo {};
+    auto const matchesFrom = [&](int row) {
+        grid.finalizeRevisions();
+        auto const matches =
+            memo.matchesIn(shared, grid, SearchSegment { .first = LineOffset(row), .last = LineOffset(row) });
+        REQUIRE(matches.has_value());
+        return matches->size();
+    };
+
+    CHECK(matchesFrom(1) == 0);
+    CHECK(matchesFrom(1) == 0);
+    CHECK(memo.engineRuns() == 1);
+
+    // The page scrolls by one: the same segment is now the top row, and its needle is complete.
+    mock->writeToScreen("gh");
+    CHECK(matchesFrom(0) == 1);
+    CHECK(memo.engineRuns() == 2);
+}

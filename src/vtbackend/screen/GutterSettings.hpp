@@ -254,6 +254,8 @@ struct GutterLayout
     /// @param columns Its width.
     void append(GutterSegmentKind kind, int columns) noexcept;
 
+    bool operator==(GutterLayout const&) const = default;
+
   private:
     /// Held inline, bounded by the number of kinds: the layout is built every frame, and a heap
     /// allocation per frame would buy nothing.
@@ -275,6 +277,36 @@ struct GutterLayout
 /// @param settings What the gutter shows.
 /// @return Its segments, left to right, and their total width.
 [[nodiscard]] GutterLayout gutterLayoutFor(GutterSettings const& settings);
+
+/// gutterLayoutFor(), remembered for the settings it was last asked about, so a frame that draws the gutter
+/// does not resolve its timestamp format -- formatting and measuring a sample -- while nothing changed.
+///
+/// Keyed on the whole of GutterSettings, every input gutterLayoutFor() reads, and compared on each ask: a
+/// change made through Terminal::settings() is seen on the next ask, with no one to tell it. Not
+/// thread-safe: the terminal's lock guards it, as it guards the settings.
+class GutterLayoutCache
+{
+  public:
+    /// The layout @p settings ask for, equal to gutterLayoutFor(@p settings); built only when they differ
+    /// from the settings asked about last.
+    /// @param settings What the gutter shows.
+    /// @return The layout, valid until the next ask with other settings.
+    [[nodiscard]] GutterLayout const& layoutFor(GutterSettings const& settings);
+
+    /// @return How often it has built a layout rather than remembered one: a cost, read by the tests.
+    [[nodiscard]] std::size_t builds() const noexcept { return _builds; }
+
+  private:
+    /// The settings last asked about, and their layout.
+    struct Entry
+    {
+        GutterSettings settings;
+        GutterLayout layout;
+    };
+
+    std::optional<Entry> _entry;
+    std::size_t _builds = 0;
+};
 
 /// The segment under gutter column @p column, for the hit-test.
 /// @param layout The gutter's layout.

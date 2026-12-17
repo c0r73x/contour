@@ -7,6 +7,8 @@
 #include <vtbackend/links/LinkPatterns.hpp>
 #include <vtbackend/links/ScanText.hpp>
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -146,8 +148,10 @@ class HintModeHandler
                   HintAction action,
                   std::string_view alphabet = {});
 
-    /// Re-scans @p area using the patterns and action stored by @ref activate.
-    /// Called on viewport scroll to update visible-scope hints without re-entering hint mode.
+    /// Re-scans @p area using the patterns and action stored by @ref activate, clearing the typed filter.
+    /// Called when a visible-scope session's viewport changed, to update its hints without re-entering hint
+    /// mode. Requests no redraw: the caller re-scans as it draws, or before it reads or offers input to the
+    /// labels.
     void refresh(HintScanArea const& area);
 
     /// Tracks grid content scrolling into history while a hint session is open, so a label keeps
@@ -175,6 +179,10 @@ class HintModeHandler
     /// Returns the typed filter prefix.
     [[nodiscard]] std::string const& currentFilter() const noexcept { return _filter; }
 
+    /// @return How many scans (activations and refreshes) this handler has run; observable so that a caller
+    ///         coalescing refreshes can be tested to scan once rather than once per change.
+    [[nodiscard]] std::uint64_t scanCount() const noexcept { return _scanCount; }
+
     /// Returns the hint action for the current session.
     [[nodiscard]] HintAction action() const noexcept { return _action; }
 
@@ -194,6 +202,9 @@ class HintModeHandler
     /// Clears existing matches, scans the rows, sorts, deduplicates, and assigns labels.
     void rescanLines(HintScanArea const& area);
 
+    /// The indices into @p patterns' table of the patterns it names; every one where it names none.
+    [[nodiscard]] static std::vector<std::size_t> patternIndicesOf(HintPatternSet const& patterns);
+
     /// Assigns labels to all matches.
     void assignLabels();
 
@@ -205,6 +216,10 @@ class HintModeHandler
     HintAction _action = HintAction::Copy;
     std::string _alphabet { DefaultHintAlphabet }; ///< Normalized on activate.
     HintPatternSet _patterns; ///< Stored on activate for refresh on scroll.
+    /// The table indices of the patterns @ref _patterns names, worked out once per session so a scan runs
+    /// only their regexes.
+    std::vector<std::size_t> _patternIndices;
+    std::uint64_t _scanCount = 0; ///< @see scanCount().
     std::vector<HintMatch> _allMatches;
     std::vector<HintMatch> _filteredMatches;
     std::string _filter;

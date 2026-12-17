@@ -36,6 +36,22 @@ HintModeHandler::HintModeHandler(Executor& executor): _executor { executor }
 {
 }
 
+std::vector<std::size_t> HintModeHandler::patternIndicesOf(HintPatternSet const& patterns)
+{
+    if (!patterns.table)
+        return {};
+    auto const table = patterns.table->patterns();
+    auto const taking = [&](LinkPattern const& pattern) {
+        return patterns.names.empty()
+               || std::ranges::find(patterns.names, pattern.name) != patterns.names.end();
+    };
+    auto indices = std::vector<std::size_t> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, table.size()))
+        if (taking(table[index]))
+            indices.push_back(index);
+    return indices;
+}
+
 void HintModeHandler::rescanLines(HintScanArea const& area)
 {
     _filter.clear();
@@ -43,20 +59,28 @@ void HintModeHandler::rescanLines(HintScanArea const& area)
     _filteredMatches.clear();
 
     // Match against logical lines, not physical rows: a URL broken across a wrap is one match. The scan text
-    // maps every match back to its cells, wide characters and clusters included.
+    // maps every match back to its cells, wide characters and clusters included. Only the patterns the
+    // session asked for run.
+    ++_scanCount;
     auto const& table = *_patterns.table;
-    auto const taking = [&](LinkCandidate const& candidate) {
-        return _patterns.names.empty()
-               || std::ranges::find(_patterns.names, table.patterns()[candidate.patternIndex].name)
-                      != _patterns.names.end();
-    };
     for (auto const& logical: joinLogicalLines(area.rows, area.continuesBelow, MaxScanCells))
     {
-        for (auto const& candidate:
-             findLinks(logical, table, PatternSelection::All, LinkOverlap::Keep, PathPatterns::Included))
+        // A match starts on one of the text's rows, so text with no row that can carry a label holds no match
+        // to offer: skip it before running any regex. Its rows are consecutive, so testing the ends suffices.
+        if (logical.rowCount() == 0)
+            continue;
+        auto const top = logical.lineOf(0);
+        auto const bottom = logical.lineOf(logical.rowCount() - 1);
+        if (bottom < area.labelableRows.first || area.labelableRows.last < top)
+            continue;
+
+        for (auto const& candidate: findLinks(logical,
+                                              table,
+                                              _patternIndices,
+                                              PatternSelection::All,
+                                              LinkOverlap::Keep,
+                                              PathPatterns::Included))
         {
-            if (!taking(candidate))
-                continue;
             auto const start = CellLocation { .line = logical.lineOf(candidate.first.row),
                                               .column = candidate.first.column };
 
@@ -128,6 +152,7 @@ void HintModeHandler::activate(HintScanArea const& area,
     _action = action;
     _alphabet = normalizeHintAlphabet(alphabet);
     _patterns = std::move(patterns);
+    _patternIndices = patternIndicesOf(_patterns);
     rescanLines(area);
 
     _active = true;
@@ -138,7 +163,6 @@ void HintModeHandler::activate(HintScanArea const& area,
 void HintModeHandler::refresh(HintScanArea const& area)
 {
     rescanLines(area);
-    _executor.requestRedraw();
 }
 
 void HintModeHandler::applyScroll(LineOffset lines, LineCount historyLineCount)

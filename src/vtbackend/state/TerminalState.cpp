@@ -536,7 +536,15 @@ TerminalState Terminal::captureState() const
     };
     if (_hintModeHandler.isActive())
     {
-        auto hint = _hintModeHandler.captureState();
+        // A visible-scope session re-scans as it is next drawn; what a scroll since left stale is captured as
+        // that re-scan would leave it, as the restore marks the session current.
+        auto hint = [&] {
+            if (_hintScan == HintScanState::Current || _hintScope != HintScope::Visible)
+                return _hintModeHandler.captureState();
+            auto rescanned = _hintModeHandler;
+            rescanned.refresh(collectHintScanArea(HintScope::Visible, LineCount(0)));
+            return rescanned.captureState();
+        }();
         hint.scope = _hintScope;
         hint.previousViMode = _hintModeExecutor.previousViMode;
         hint.directory = _hintDirectory;
@@ -873,6 +881,7 @@ void Terminal::commitRestore(TerminalState const& state,
                                       HintPatternSet { .table = _settings.linkPatterns,
                                                        .names = {},
                                                        .resolve = hintResolver(_hintDirectory) });
+        _hintScan = HintScanState::Current;
     }
 
     setCustomWordDelimiters(state.interaction.customWordDelimiters);

@@ -3519,6 +3519,46 @@ TEST_CASE("Terminal.hint_mode_visible_scope_scans_again_on_scroll", "[terminal][
     CHECK(mock.terminal.hintMatches().at(0).matchedText == "https://scrolled-away.example");
 }
 
+TEST_CASE("Terminal.hint_mode_visible_scope_rescans_once_per_frame_not_per_line_feed", "[terminal][hintmode]")
+{
+    // Streaming output scrolls the page once per line feed. The visible scope must not rescan the
+    // page for each of them on the parser thread: scrolling only marks the hints stale, and the
+    // next frame (or the next label keystroke) rescans once, so the labels drawn are still right.
+    auto mock = MockTerm { PageSize { LineCount(3), ColumnCount(40) }, LineCount(100) };
+    mock.terminal.activateHintMode(vtbackend::HintModeRequest {
+        .patterns = {}, .action = vtbackend::HintAction::Copy, .scope = vtbackend::HintScope::Visible });
+    REQUIRE(mock.terminal.hintMatches().empty());
+    auto const scansBefore = mock.terminal.hintModeHandler().scanCount();
+
+    auto output = std::string {};
+    for ([[maybe_unused]] auto const i: std::views::iota(0, 50))
+        output += "plain line without links\r\n";
+    output += "go https://streamed.example now";
+    mock.writeToScreen(output);
+    mock.terminal.flushInput();
+
+    CHECK(mock.terminal.hintModeHandler().scanCount() == scansBefore);
+
+    mock.terminal.refreshRenderBuffer();
+    CHECK(mock.terminal.hintModeHandler().scanCount() == scansBefore + 1);
+    REQUIRE(mock.terminal.hintMatches().size() == 1);
+    CHECK(mock.terminal.hintMatches().at(0).matchedText == "https://streamed.example");
+    CHECK(mock.terminal.hintMatches().at(0).label == "a");
+
+    // A frame with nothing new to scroll does not scan again.
+    mock.terminal.refreshRenderBuffer();
+    CHECK(mock.terminal.hintModeHandler().scanCount() == scansBefore + 1);
+
+    SECTION("a label typed before the next frame still selects the current match")
+    {
+        // The old URL scrolls off the page, so the stale label "a" would still name it.
+        mock.writeToScreen("\r\n\r\n\r\nnext https://latest.example");
+        mock.terminal.flushInput();
+        mock.sendCharEvent(U'a');
+        CHECK(mock.clipboardData == "https://latest.example");
+    }
+}
+
 TEST_CASE("Terminal.hint_mode_overlay_draws_labels_into_the_render_buffer", "[terminal][hintmode]")
 {
     auto mock = MockTerm { PageSize { LineCount(3), ColumnCount(40) }, LineCount(10) };

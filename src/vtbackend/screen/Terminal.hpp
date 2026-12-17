@@ -3937,14 +3937,19 @@ class Terminal: public IStatusLinePublishTarget
     /// Returns true if hint mode is currently active.
     [[nodiscard]] bool isHintModeActive() const noexcept { return _hintModeHandler.isActive(); }
 
-    /// Returns the current hint matches for rendering.
-    [[nodiscard]] std::vector<HintMatch> const& hintMatches() const noexcept
+    /// Returns the current hint matches, re-scanned first if the viewport changed since the last scan.
+    [[nodiscard]] std::vector<HintMatch> const& hintMatches()
     {
+        refreshHints();
         return _hintModeHandler.matches();
     }
 
-    /// Returns the current hint filter prefix.
-    [[nodiscard]] std::string const& hintFilter() const noexcept { return _hintModeHandler.currentFilter(); }
+    /// Returns the current hint filter prefix, as a re-scan pending since the viewport changed leaves it.
+    [[nodiscard]] std::string const& hintFilter()
+    {
+        refreshHints();
+        return _hintModeHandler.currentFilter();
+    }
 
     /// Applies hint mode overlay to the render buffer.
     /// @param baseLine  The line offset of the first main-screen line in the render buffer.
@@ -3953,8 +3958,10 @@ class Terminal: public IStatusLinePublishTarget
     /// Returns the hint mode handler (for direct access by ViCommands).
     [[nodiscard]] HintModeHandler& hintModeHandler() noexcept { return _hintModeHandler; }
 
-    /// Re-scans hints for the current viewport (called on scroll while hint mode is active).
-    /// A no-op under HintScope::Scrollback, whose labels are assigned once and must not move.
+    /// Re-scans a visible-scope hint session whose viewport changed since its last scan (@see
+    /// invalidateHints). Run once per frame and before the labels are read or typed, so any number of scrolls
+    /// between two frames costs one scan. A no-op when nothing changed, and under HintScope::Scrollback,
+    /// whose labels are assigned once and must not move.
     void refreshHints();
     // }}} hint mode
 
@@ -5958,6 +5965,9 @@ class Terminal: public IStatusLinePublishTarget
     /// @see searchMatchMemo
     /// Not captured: derived cache.
     mutable SearchMatchMemo _searchMatchMemo;
+    /// The gutter's layout for the settings it was last built from, so a frame does not resolve the
+    /// timestamp format again; mutable, as the const render paths ask it. Not captured: derived cache.
+    mutable GutterLayoutCache _gutterLayouts;
 
     /// XTCHECKSUM state; reset to Settings::checksumExtension by DECSTR and RIS alike.
     ChecksumFlags _checksumExtension = _settings.checksumExtension;
@@ -6143,6 +6153,20 @@ class Terminal: public IStatusLinePublishTarget
 
     /// The scope the active hint session was activated with; decides whether a scroll re-scans.
     HintScope _hintScope = HintScope::Visible;
+
+    /// Whether a visible-scope hint session's matches still describe its viewport.
+    enum class HintScanState : uint8_t
+    {
+        Current = 0, ///< Scanned since the viewport last changed.
+        Stale,       ///< The viewport changed; refreshHints() re-scans.
+    };
+    /// Set by invalidateHints() on every scroll, cleared by the one re-scan refreshHints() runs.
+    HintScanState _hintScan = HintScanState::Current;
+
+    /// Marks an open visible-scope hint session for a re-scan at the next refreshHints(), instead of
+    /// re-scanning at once: a stream of line feeds scrolls once per line, and only the frame needs the
+    /// result.
+    void invalidateHints() noexcept;
 
     /// The directory the open hint session resolves paths against, as it was when the session opened; none
     /// where terminalDirectory() refused one. Kept so a restored session resolves as the captured one did.

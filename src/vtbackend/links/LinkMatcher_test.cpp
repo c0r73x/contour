@@ -8,6 +8,7 @@
 #include <array>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -479,4 +480,34 @@ TEST_CASE("LinkMatcher.aConfiguredRegexDropsTheBuiltinsLiterals", "[links]")
                                  PathPatterns::Excluded);
     REQUIRE(found.size() == 1);
     CHECK(found[0].text == "www.example.com");
+}
+
+TEST_CASE("LinkMatcher.indexedPatternsRunOnlyThoseNamed", "[links]")
+{
+    auto const scan = plain("see src/main.cpp:12 and https://example.com/x");
+    auto const& table = *LinkPatterns::builtins();
+    auto const url = std::ranges::find(table.patterns(), "url", &LinkPattern::name);
+    REQUIRE(url != table.patterns().end());
+    auto const urlIndex = static_cast<std::size_t>(std::ranges::distance(table.patterns().begin(), url));
+    auto const scanWith = [&](std::span<std::size_t const> indices) {
+        return findLinks(
+            scan, table, indices, PatternSelection::All, LinkOverlap::Keep, PathPatterns::Included);
+    };
+
+    auto const onlyUrl = std::array { urlIndex };
+    auto const found = scanWith(onlyUrl);
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].kind == LinkKind::Url);
+    CHECK(found[0].patternIndex == urlIndex);
+
+    // An index past the table is ignored rather than read.
+    auto const withStray = std::array { urlIndex, table.patterns().size() + 3 };
+    CHECK(scanWith(withStray).size() == 1);
+
+    // Every index is the whole table.
+    auto const all =
+        std::views::iota(std::size_t { 0 }, table.patterns().size()) | std::ranges::to<std::vector>();
+    CHECK(scanWith(all).size()
+          == findLinks(scan, table, PatternSelection::All, LinkOverlap::Keep, PathPatterns::Included).size());
+    CHECK(scanWith({}).empty());
 }

@@ -524,8 +524,7 @@ void Terminal::onViewportChanged()
     // run contains a visible line -- so snapping out of it stays inside the viewport.
     snapViCursorOutOfFolds();
 
-    if (_hintModeHandler.isActive())
-        refreshHints();
+    invalidateHints();
 
     extendSelectionAfterScroll();
 
@@ -1437,6 +1436,11 @@ void Terminal::fillRenderBufferInternal(RenderBuffer& output, bool includeSelect
 
     auto& displayedScreen = pageAt(_displayedPage);
 
+    // The search memo tells an unchanged row by its revision. A change still awaiting its stamp reads as a
+    // row changed since every read, so unstamped, each frame would read and match every segment again.
+    if (_search.query)
+        displayedScreen.grid().finalizeRevisions();
+
     // One builder for either branch: Grid::render takes it by forwarding reference.
     auto builder = RenderBufferBuilder { *this,
                                          displayedScreen,
@@ -1498,6 +1502,7 @@ void Terminal::fillRenderBufferInternal(RenderBuffer& output, bool includeSelect
         fillRenderBufferStatusLine(output, includeSelection, baseLine);
     }
 
+    refreshHints();
     applyHintOverlay(output, mainScreenLine);
     updateCursorMotionAnimation(output);
     applyScreenTransitionBlending(output);
@@ -1760,7 +1765,8 @@ PageSize Terminal::indicatorStatusLinePageSize() const
     // The gutter's cells, not the rail's strip: the strip's width is the chrome's pixels, which the status
     // line's cells cannot divide. Its text ends with the page's last column, its bar spans the window, and
     // left of the page it reaches as far as the gutter's cells would without the strip.
-    auto const gutterColumns = ColumnCount::cast_from(gutterLayoutFor(_settings.gutter).totalColumns);
+    auto const gutterColumns =
+        ColumnCount::cast_from(_gutterLayouts.layoutFor(_settings.gutter).totalColumns);
     return PageSize { StatusLineHeight, _settings.pageSize.columns + gutterColumns };
 }
 
@@ -2149,9 +2155,14 @@ Handled Terminal::sendCharEvent(char32_t ch,
             // Route input to hint mode handler if active (no modifiers — just label chars).
             // Ignore key release events to prevent the activating key's release from being
             // processed as a label character (e.g. 'h' release after 'gh' triggered hint mode).
-            if (_hintModeHandler.isActive() && chord.none() && eventType != KeyboardEventType::Release
-                && _hintModeHandler.processInput(ch))
-                return Handled { true };
+            // A label is typed against the labels on display, which a scroll since the last frame has
+            // re-scanned.
+            if (_hintModeHandler.isActive() && chord.none() && eventType != KeyboardEventType::Release)
+            {
+                refreshHints();
+                if (_hintModeHandler.processInput(ch))
+                    return Handled { true };
+            }
             return _inputHandler.sendCharPressEvent(ch, chord, eventType);
         }))
         return Handled { true };
@@ -4421,9 +4432,9 @@ void Terminal::fillGutter(RenderBuffer& output, LineOffset baseLine) const
     if (!foldingAppliesToDisplayedPage())
         return;
 
-    // Built per frame rather than cached: Settings is mutable through settings(), and the layout formats a
-    // sample only when timestamps are on.
-    auto const layout = gutterLayoutFor(_settings.gutter);
+    // Remembered across frames for the settings it was built from, and checked against them on every ask:
+    // Settings is mutable through settings(), and building formats a timestamp sample when those are on.
+    auto const& layout = _gutterLayouts.layoutFor(_settings.gutter);
     if (layout.totalColumns == 0 && layout.rail == BlockRailPresence::Absent)
         return;
 
@@ -6372,12 +6383,21 @@ HintScanArea Terminal::collectHintScanArea(HintScope scope, LineCount scrollback
     };
 }
 
-void Terminal::refreshHints()
+void Terminal::invalidateHints() noexcept
 {
     // Scrollback-scope labels are assigned once and must not move: scrolling reveals other rows'
     // labels rather than renaming them, so a label the user already read stays valid. Only the
     // visible scope, whose scan region *is* the viewport, re-scans.
-    if (_hintScope == HintScope::Scrollback)
+    if (_hintModeHandler.isActive() && _hintScope == HintScope::Visible)
+        _hintScan = HintScanState::Stale;
+}
+
+void Terminal::refreshHints()
+{
+    if (_hintScan == HintScanState::Current)
+        return;
+    _hintScan = HintScanState::Current;
+    if (!_hintModeHandler.isActive() || _hintScope != HintScope::Visible)
         return;
 
     _hintModeHandler.refresh(collectHintScanArea(HintScope::Visible, LineCount(0)));
@@ -6453,6 +6473,7 @@ void Terminal::activateHintMode(HintModeRequest request)
     mutablePatterns.resolve = hintResolver(_hintDirectory);
 
     _hintModeHandler.activate(area, std::move(mutablePatterns), request.action, request.alphabet);
+    _hintScan = HintScanState::Current;
     _inputHandler.setMode(ViMode::Hint);
 }
 
@@ -9001,22 +9022,19 @@ void Terminal::onBufferScrolled(Screen const& scrolled, LineCount n) noexcept
     _viCommands.cursorPosition.line -= n;
 
     // Adjust viewport accordingly to make it fixed at the scroll-offset as if nothing has happened.
-    // A viewport that actually moved has already run onViewportChanged() (and, in hint mode, the
-    // refreshHints() there); remember that so the visible-scope branch below does not re-scan twice.
-    auto viewportFollowedContent = false;
     if (viewport().scrolled() || _viewport.pixelOffset() > 0.0f || _inputHandler.mode() == ViMode::Normal)
-        viewportFollowedContent = viewport().scrollUp(n);
+        viewport().scrollUp(n);
 
     // Keep an open hint session consistent with content that just scrolled. Scrollback labels are
     // fixed for the session, so shift each match up to stay on its own text. The visible scope
-    // re-scans its (now-changed) viewport instead — but only when the viewport did not already move,
-    // since onViewportChanged() re-scans for us when it does.
+    // re-scans its (now-changed) viewport instead, once by the next frame however many lines scroll
+    // before it.
     if (_hintModeHandler.isActive())
     {
         if (_hintScope == HintScope::Scrollback)
             _hintModeHandler.applyScroll(boxed_cast<LineOffset>(n), primaryScreen().historyLineCount());
-        else if (!viewportFollowedContent)
-            refreshHints();
+        else
+            invalidateHints();
     }
 
     if (!_selection)
@@ -9648,7 +9666,12 @@ void Terminal::compileSearch()
     auto compiled = SearchQuery::compile(
         _search.pattern, effectiveSearchOptions(_search.options, _search.origin), _settings.wordDelimiters);
     if (compiled)
+    {
         _search.query = std::make_shared<SearchQuery const>(std::move(*compiled));
+        // The memo knows a row unchanged by its stamped revision, and the cursor's match is read through it
+        // before the next frame stamps the page: stamp it now, or the first steps of a walk all miss.
+        pageAt(_displayedPage).grid().finalizeRevisions();
+    }
     else
         _search.problem = compiled.error();
 }

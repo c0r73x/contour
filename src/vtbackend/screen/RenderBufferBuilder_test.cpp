@@ -785,6 +785,51 @@ TEST_CASE("search.aRegexIsMatchedOncePerSegmentAcrossFrames", "[renderbuffer][se
     CHECK(memo.engineRuns() == firstFrame + 1);
 }
 
+TEST_CASE("search.aLiteralIsReadOncePerSegmentAcrossFrames", "[renderbuffer][search]")
+{
+    // A literal reads through the memo too, which knows an unchanged row by its revision: a frame that
+    // changes nothing reads no segment again, and an edit reads the edited segment alone, its highlights
+    // following the edit.
+    auto mock = MockTerm { PageSize { LineCount(3), ColumnCount(10) } };
+    mock.writeToScreen("abc\r\nabd\r\nabe");
+    auto const paint = [](RGBColor background) {
+        return CellRGBColorAndAlphaPair { .foreground = RGBColor { 0, 0, 0 },
+                                          .foregroundAlpha = 1.0f,
+                                          .background = background,
+                                          .backgroundAlpha = 1.0f };
+    };
+    mock.terminal.colorPalette().searchHighlight = paint(SearchMatched);
+    mock.terminal.colorPalette().searchHighlightFocused = paint(SearchFocused);
+    REQUIRE(mock.terminal.setNewSearchTerm(U"ab", SearchOrigin::Typed).has_value());
+    auto const& memo = mock.terminal.searchMatchMemo();
+    auto const matchedOn = [&](int row) {
+        return std::ranges::count_if(mock.terminal.renderBuffer().get().cells, [row](RenderCell const& cell) {
+            auto const background = cell.attributes.backgroundColor;
+            return unbox(cell.position.line) == row
+                   && (background == SearchMatched || background == SearchFocused);
+        });
+    };
+
+    mock.terminal.refreshRenderBuffer(true);
+    auto const firstFrame = memo.engineRuns();
+    CHECK(firstFrame == 3);
+    CHECK(matchedOn(0) == 2);
+    CHECK(matchedOn(1) == 2);
+    CHECK(matchedOn(2) == 2);
+
+    mock.terminal.refreshRenderBuffer(true);
+    CHECK(memo.engineRuns() == firstFrame);
+    CHECK(matchedOn(1) == 2);
+
+    // Overwrite the middle row's "ab": that segment alone is read again, and shows no match any more.
+    mock.writeToScreen("\x1b[2;1Hxy");
+    mock.terminal.refreshRenderBuffer(true);
+    CHECK(memo.engineRuns() == firstFrame + 1);
+    CHECK(matchedOn(0) == 2);
+    CHECK(matchedOn(1) == 0);
+    CHECK(matchedOn(2) == 2);
+}
+
 TEST_CASE("search.aPatternTooComplexToHighlightEndsTheQuery", "[renderbuffer][search]")
 {
     // (a+)+$ over a run of a's that ends in a b is exponential for a backtracking engine. Where the engine
